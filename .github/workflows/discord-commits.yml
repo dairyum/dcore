@@ -1,0 +1,39 @@
+name: Discord Commit Notifications
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  notify-discord:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Send commit notification
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          commits=$(jq -r '
+            [
+              .commits[]
+              | "- [`\(.id[0:7])`](\(.url)) \(.message | split("\n")[0]) by \(.author.name)"
+            ]
+            | join("\n")
+          ' "$GITHUB_EVENT_PATH")
+
+          content="**New push to \`${{ github.repository }}\`**
+          Branch: \`${{ github.ref_name }}\`
+          By: ${{ github.actor }}
+
+          ${commits}"
+
+          jq -n --arg content "$content" '{content: $content}' |
+            curl --fail-with-body \
+              --request POST \
+              --header "Content-Type: application/json" \
+              --data @- \
+              "$DISCORD_WEBHOOK_URL"
