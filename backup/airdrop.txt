@@ -1,0 +1,801 @@
+import discord
+from discord.ext import commands
+from discord import app_commands
+from discord.ui import Button, View
+import asyncio
+import aiohttp
+import certifi
+import ssl
+import logging
+import traceback
+from datetime import datetime, timezone
+import re
+import json
+from tools.balance_helper import get_cached_price_async
+
+# SSL context
+ssl_context = ssl.create_default_context(cafile=certifi.where())
+
+# Configure logging with detailed format
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(filename)s:%(lineno)d - %(message)s'
+)
+
+def parse_duration(duration_str):
+    """Parse duration string (e.g., '10s', '5m', '2h') to seconds."""
+    pattern = r'^\d+[smh]$'
+    if not re.match(pattern, duration_str):
+        raise ValueError("Invalid duration format. Use Xs, Xm, or Xh (e.g., 10s, 5m, 2h).")
+    
+    unit = duration_str[-1]
+    value = int(duration_str[:-1])
+    
+    if unit == 's':
+        return value
+    elif unit == 'm':
+        return value * 60
+    elif unit == 'h':
+        return value * 3600
+
+def format_time_hms(seconds):
+    """Format seconds into H:MM:SS or 0:MM:SS if hours are zero."""
+    seconds = int(seconds)
+    hours = seconds // 3600
+    minutes = (seconds % 3600) // 60
+    secs = seconds % 60
+    if hours > 0:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"0:{minutes:02d}:{secs:02d}"
+
+class AirdropView(View):
+    def __init__(self, token_info, amount, message, embed, cog):
+        super().__init__(timeout=None)  # No timeout here; managed by run_airdrop_countdown
+        self.token_info = token_info
+        self.amount = amount
+        self.message = message
+        self.embed = embed
+        self.cog = cog
+
+    @discord.ui.button(label="Join Airdrop", style=discord.ButtonStyle.green, emoji="💸")
+    async def join(self, interaction: discord.Interaction, button: discord.ui.Button):
+        loop = asyncio.get_event_loop()
+        airdrop = await loop.run_in_executor(None, lambda: self.cog.airdrops_collection.find_one({"message_id": str(self.message.id)}))
+        if not airdrop:
+            await interaction.response.send_message("❌ This airdrop has ended or been cancelled.", ephemeral=True)
+            return
+
+        start_time = datetime.fromisoformat(airdrop['start_time'].replace('Z', '+00:00'))
+        duration = airdrop['duration']
+        elapsed_time = (datetime.now(timezone.utc) - start_time).total_seconds()
+        remaining_time = max(0, duration - elapsed_time)
+        if remaining_time <= 0:
+            await interaction.response.send_message("❌ This airdrop has ended.", ephemeral=True)
+            return
+
+        user_id = str(interaction.user.id)
+        if user_id == airdrop.get('user_id'):
+            await interaction.response.send_message("❌ You cannot join your own airdrop!", ephemeral=True)
+            return
+
+        if user_id not in airdrop['participants']:
+            airdrop['participants'].append(user_id)
+            await loop.run_in_executor(None, lambda: self.cog.airdrops_collection.update_one(
+                {"message_id": str(self.message.id)},
+                {"$set": {"participants": airdrop['participants']}}
+            ))
+            participants_count = len(airdrop['participants'])
+            progress = int((1 - remaining_time / duration) * 5)
+            progress_bar = "🟩" * progress + "⬜" * (5 - progress)
+            price = await get_cached_price_async(self.token_info)
+            total_value = round(self.amount * price, 4) if price else None
+            self.embed.description = (
+                f"An airdrop of **{self.cog.format_quantity(self.amount, self.token_info)}** is active!\n\n"
+                f"💵 **Estimated Value:** {'${:.4f}'.format(total_value) if total_value else 'Price unavailable'}\n"
+                f"⏳ **Time Remaining:** {format_time_hms(remaining_time)}\n"
+                f"📊 **Progress:** [{progress_bar}]\n"
+                f"👥 **Participants:** {participants_count}\n\n"
+                f"Click **Join Airdrop** to participate!"
+            )
+            try:
+                await self.message.edit(embed=self.embed)
+            except discord.HTTPException as e:
+                logging.error(f"Failed to update airdrop message {self.message.id}: {e}")
+            await interaction.response.send_message("✅ You've joined the airdrop!", ephemeral=True)
+        else:
+            await interaction.response.send_message("⚠️ You've already joined this airdrop!", ephemeral=True)
+
+class Airdrop(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.airdrops_collection = self.bot.airdrops_collection
+        self.wallets_collection = self.bot.wallets_collection
+        self.bot.loop.create_task(self.wait_for_ready())
+
+    @property
+    def tokens(self):
+        return getattr(self.bot, 'tokens', [])
+
+    async def wait_for_ready(self):
+        await self.bot.wait_until_ready()
+        # Wait briefly to ensure guilds are loaded
+        await asyncio.sleep(5)
+        await self.resume_airdrops()
+
+    def format_quantity(self, amount, token):
+        precision = token['precision']
+        emoji = token.get('emoji', token['emoji'])
+        formatted_amount = round(amount, precision)
+        return f"{formatted_amount:.{precision}f} {emoji}"
+
+    async def resume_airdrops(self):
+        logging.info("Starting resume_airdrops")
+        loop = asyncio.get_event_loop()
+        try:
+            # Fetch airdrops
+            logging.info("Fetching airdrops from MongoDB")
+            airdrops_cursor = await loop.run_in_executor(None, lambda: list(self.airdrops_collection.find({})))
+
+            airdrop_count = len(airdrops_cursor)
+            if airdrop_count == 0:
+                logging.info("No airdrops found in MongoDB to resume.")
+                return
+
+            logging.info(f"Found {airdrop_count} airdrops to resume.")
+
+            for airdrop in airdrops_cursor:
+                try:
+                    logging.info(f"Processing airdrop with message_id: {airdrop.get('message_id', 'unknown')}")
+                    message_id = airdrop['message_id']
+                    channel_id = airdrop['channel_id']
+                    token_symbol = airdrop['token_symbol']
+                    amount = airdrop['amount']
+                    duration = airdrop['duration']
+                    start_time = airdrop['start_time']
+                    participants = airdrop.get('participants', [])
+                    user_id = airdrop['user_id']
+
+                    logging.info(f"Airdrop details: token={token_symbol}, amount={amount}, duration={duration}, participants={len(participants)}")
+
+                    start_datetime = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
+                    elapsed_time = (datetime.now(timezone.utc) - start_datetime).total_seconds()
+                    remaining_time = max(0, duration - elapsed_time)
+
+                    if remaining_time <= 0:
+                        logging.info(f"Airdrop {message_id} has expired, processing as expired")
+                        await self.process_expired_airdrop(airdrop)
+                        continue
+
+                    token_info = next((t for t in self.tokens if t["symbol"].upper() == token_symbol.upper()), None)
+                    if not token_info:
+                        logging.error(f"Token {token_symbol} not found for resuming airdrop {message_id}.")
+                        await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+                        continue
+
+                    logging.info(f"Fetching channel {channel_id}")
+                    channel = self.bot.get_channel(int(channel_id))
+                    if not channel:
+                        logging.error(f"Channel {channel_id} not found for resuming airdrop {message_id}.")
+                        await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                            {"user_id": user_id},
+                            {"$inc": {token_info['symbol']: amount}}
+                        ))
+                        await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+                        continue
+
+                    # Retry fetching message up to 3 times
+                    logging.info(f"Fetching message {message_id}")
+                    message = None
+                    for attempt in range(3):
+                        try:
+                            message = await channel.fetch_message(int(message_id))
+                            logging.info(f"Successfully fetched message {message_id}")
+                            break
+                        except discord.NotFound:
+                            logging.error(f"Message {message_id} not found (attempt {attempt + 1}).")
+                            await asyncio.sleep(1)
+                        except discord.HTTPException as e:
+                            logging.error(f"HTTP error fetching message {message_id} (attempt {attempt + 1}): {e}")
+                            await asyncio.sleep(1)
+                    if not message:
+                        logging.error(f"Failed to fetch message {message_id} after retries. Refunding and removing airdrop.")
+                        await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                            {"user_id": user_id},
+                            {"$inc": {token_info['symbol']: amount}}
+                        ))
+                        await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+                        continue
+
+                    if message.author.id != self.bot.user.id:
+                        logging.error(f"Message {message_id} not authored by bot (author: {message.author.id}, bot: {self.bot.user.id}). Refunding and removing airdrop.")
+                        await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                            {"user_id": user_id},
+                            {"$inc": {token_info['symbol']: amount}}
+                        ))
+                        await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+                        continue
+
+                    logging.info(f"Checking permissions for channel {channel_id}")
+                    permissions = channel.permissions_for(channel.guild.me)
+                    if not permissions.send_messages or not permissions.embed_links:
+                        logging.error(f"Insufficient permissions in channel {channel_id} for airdrop {message_id}. Refunding and removing.")
+                        await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                            {"user_id": user_id},
+                            {"$inc": {token_info['symbol']: amount}}
+                        ))
+                        await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+                        continue
+
+                    logging.info(f"Fetching token price for {token_symbol}")
+                    price = await get_cached_price_async(token_info)
+                    total_value = round(amount * price, 4) if price else None
+
+                    logging.info(f"Creating embed for airdrop {message_id}")
+                    embed = discord.Embed(
+                        title="🎉 Tempest Airdrop Event 🎉",
+                        description=(
+                            f"An airdrop of **{self.format_quantity(amount, token_info)}** is active!\n\n"
+                            f"💵 **Estimated Value:** {'${:.4f}'.format(total_value) if total_value else 'Price unavailable'}\n"
+                            f"⏳ **Time Remaining:** {format_time_hms(remaining_time)}\n"
+                            f"📊 **Progress:** [{'⬜' * 5}]\n"
+                            f"👥 **Participants:** {len(participants)}\n\n"
+                            f"Click **Join Airdrop** to participate!"
+                        ),
+                        color=discord.Color.from_rgb(255, 215, 0),
+                        timestamp=datetime.now(timezone.utc)
+                    )
+                    embed.set_thumbnail(url="https://i.ibb.co/dYL5x5k/logo.png")
+                    embed.set_footer(text="Dtempest", icon_url=self.bot.user.avatar.url if self.bot.user.avatar else None)
+
+                    logging.info(f"Creating AirdropView for message {message_id}")
+                    view = AirdropView(token_info=token_info, amount=amount, message=message, embed=embed, cog=self)
+
+                    # Retry editing message up to 3 times
+                    logging.info(f"Editing message {message_id}")
+                    for attempt in range(3):
+                        try:
+                            await message.edit(embed=embed, view=view)
+                            logging.info(f"Resumed airdrop {message_id} with {format_time_hms(remaining_time)} remaining.")
+                            break
+                        except discord.Forbidden as e:
+                            logging.error(f"Failed to edit message {message_id} due to permissions (attempt {attempt + 1}): {e}")
+                            await asyncio.sleep(1)
+                        except discord.HTTPException as e:
+                            logging.error(f"Failed to edit message {message_id} (attempt {attempt + 1}): {e}")
+                            await asyncio.sleep(1)
+                    else:
+                        logging.error(f"Failed to edit message {message_id} after retries. Refunding and removing airdrop.")
+                        await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                            {"user_id": user_id},
+                            {"$inc": {token_info['symbol']: amount}}
+                        ))
+                        await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+                        continue
+
+                    logging.info(f"Starting countdown task for airdrop {message_id}")
+                    asyncio.create_task(self.run_airdrop_countdown(airdrop, view, user_id))
+                except Exception as e:
+                    logging.error(f"Error resuming airdrop {airdrop.get('message_id', 'unknown')}: {e}")
+                    traceback.print_exc()
+                    continue
+
+        except Exception as e:
+            logging.error(f"Error in resume_airdrops: {e}")
+            traceback.print_exc()
+
+    async def process_expired_airdrop(self, airdrop):
+        loop = asyncio.get_event_loop()
+        channel_id = airdrop['channel_id']
+        message_id = airdrop['message_id']
+        token_symbol = airdrop['token_symbol']
+        amount = airdrop['amount']
+        participants = airdrop.get('participants', [])
+        user_id = airdrop['user_id']
+
+        token_info = next((t for t in self.tokens if t["symbol"].upper() == token_symbol.upper()), None)
+        if not token_info:
+            logging.error(f"Token {token_symbol} not found for expired airdrop {message_id}.")
+            await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+            logging.info(f"Removed expired airdrop {message_id} due to invalid token.")
+            return
+
+        channel = self.bot.get_channel(int(channel_id))
+        if not channel:
+            logging.error(f"Channel {channel_id} not found for expired airdrop {message_id}.")
+            await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                {"user_id": user_id},
+                {"$inc": {token_info['symbol']: amount}}
+            ))
+            await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+            logging.info(f"Removed expired airdrop {message_id} due to missing channel.")
+            return
+
+        try:
+            message = await channel.fetch_message(int(message_id))
+        except discord.NotFound:
+            logging.error(f"Message {message_id} not found for expired airdrop.")
+            await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                {"user_id": user_id},
+                {"$inc": {token_info['symbol']: amount}}
+            ))
+            await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+            logging.info(f"Removed expired airdrop {message_id} due to missing message.")
+            return
+
+        if message.author.id != self.bot.user.id:
+            logging.error(f"Message {message_id} not authored by bot (author: {message.author.id}, bot: {self.bot.user.id}). Refunding and removing airdrop.")
+            await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                {"user_id": user_id},
+                {"$inc": {token_info['symbol']: amount}}
+            ))
+            await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+            logging.info(f"Removed expired airdrop {message_id} due to authorship mismatch.")
+            return
+
+        price = await get_cached_price_async(token_info)
+        total_value = round(amount * price, 4) if price else None
+
+        embed = discord.Embed(
+            title="🎉 Tempest Airdrop Event 🎉",
+            description=(
+                f"An airdrop of **{self.format_quantity(amount, token_info)}** has ended!\n\n"
+                f"💵 **Estimated Value:** {'${:.4f}'.format(total_value) if total_value else 'Price unavailable'}\n"
+                f"⏳ **Time Remaining:** 0:00:00\n"
+                f"📊 **Progress:** [{'🟩' * 5}]\n"
+                f"👥 **Participants:** {len(participants)}\n\n"
+                f"Click **Join Airdrop** to participate!"
+            ),
+            color=discord.Color.from_rgb(255, 215, 0),
+            timestamp=datetime.now(timezone.utc)
+        )
+        embed.set_thumbnail(url="https://i.ibb.co/dYL5x5k/logo.png")
+        embed.set_footer(text="Dtempest", icon_url=self.bot.user.avatar.url if self.bot.user.avatar else None)
+
+        if not participants:
+            embed.title = "❌ Airdrop Cancelled"
+            embed.description = f"😔 No one joined the airdrop. **{self.format_quantity(amount, token_info)}** has been refunded."
+            embed.color = discord.Color.red()
+            await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                {"user_id": user_id},
+                {"$inc": {token_info['symbol']: amount}}
+            ))
+            try:
+                await message.edit(embed=embed)
+            except discord.HTTPException as e:
+                logging.error(f"Failed to edit cancelled airdrop message {message_id}: {e}")
+            await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+            logging.info(f"Removed cancelled airdrop {message_id} with no participants.")
+            return
+
+        amount_per_user = round(amount / len(participants), token_info['precision'])
+        price = await get_cached_price_async(token_info)
+        value_per_user = round(amount_per_user * price, 4) if price else None
+
+        embed.title = "🎊 Airdrop Results 🎊"
+        embed.description = (
+            f"**Airdrop Concluded!**\n\n"
+            f"👥 **Total Participants:** {len(participants)}\n"
+            f"🎁 **Reward per User:** {self.format_quantity(amount_per_user, token_info)}\n"
+            f"💵 **Value per User:** {'${:.4f}'.format(value_per_user) if value_per_user else 'Price unavailable'}\n\n"
+            f"✨ Thank you for participating in the Tempest Airdrop!"
+        )
+        embed.color = discord.Color.green()
+        embed.set_image(url="https://i.ibb.co/7W5W5W5/airdrop-completed-banner.png")  # Placeholder banner image
+        for user_id in participants:
+            await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                {"user_id": str(user_id)},
+                {"$inc": {token_info['symbol']: amount_per_user}},
+                upsert=True
+            ))
+        try:
+            await message.edit(embed=embed)
+        except discord.HTTPException as e:
+            logging.error(f"Failed to edit concluded airdrop message {message_id}: {e}")
+        await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+        logging.info(f"Removed completed airdrop {message_id} after distribution.")
+
+    async def run_airdrop_countdown(self, airdrop, view, user_id):
+        loop = asyncio.get_event_loop()
+        message_id = airdrop['message_id']
+        duration = airdrop['duration']
+        start_time = datetime.fromisoformat(airdrop['start_time'].replace('Z', '+00:00'))
+        while True:
+            elapsed = (datetime.now(timezone.utc) - start_time).total_seconds()
+            remaining_time = max(0, duration - elapsed)
+            if remaining_time <= 0:
+                break
+
+            progress = int((1 - remaining_time / duration) * 5)
+            progress_bar = "🟩" * progress + "⬜" * (5 - progress)
+            price = await get_cached_price_async(view.token_info)
+            total_value = round(view.amount * price, 4) if price else None
+            airdrop = await loop.run_in_executor(None, lambda: self.airdrops_collection.find_one({"message_id": message_id}))
+            participants_count = len(airdrop.get('participants', [])) if airdrop else 0
+            view.embed.description = (
+                f"An airdrop of **{self.format_quantity(view.amount, view.token_info)}** is active!\n\n"
+                f"💵 **Estimated Value:** {'${:.4f}'.format(total_value) if total_value else 'Price unavailable'}\n"
+                f"⏳ **Time Remaining:** {format_time_hms(remaining_time)}\n"
+                f"📊 **Progress:** [{progress_bar}]\n"
+                f"👥 **Participants:** {participants_count}\n\n"
+                f"Click **Join Airdrop** to participate!"
+            )
+            try:
+                await view.message.edit(embed=view.embed)
+            except discord.HTTPException as e:
+                logging.error(f"Failed to update airdrop message {view.message.id}: {e}")
+                break
+            await asyncio.sleep(10)  # Update every 10 seconds
+
+        for child in view.children:
+            child.disabled = True
+        try:
+            await view.message.edit(view=view)
+        except discord.HTTPException as e:
+            logging.error(f"Failed to disable buttons for airdrop message {view.message.id}: {e}")
+
+        airdrop = await loop.run_in_executor(None, lambda: self.airdrops_collection.find_one({"message_id": message_id}))
+        if not airdrop:
+            logging.error(f"Airdrop {message_id} not found in database during conclusion.")
+            return
+        participants = airdrop.get('participants', [])
+
+        if not participants:
+            view.embed.title = "❌ Airdrop Cancelled"
+            view.embed.description = f"😔 No one joined the airdrop. **{self.format_quantity(view.amount, view.token_info)}** has been refunded."
+            view.embed.color = discord.Color.red()
+            await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                {"user_id": user_id},
+                {"$inc": {view.token_info['symbol']: view.amount}}
+            ))
+            try:
+                await view.message.edit(embed=view.embed)
+            except discord.HTTPException as e:
+                logging.error(f"Failed to edit cancelled airdrop message {view.message.id}: {e}")
+            await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+            logging.info(f"Removed cancelled airdrop {message_id} with no participants.")
+            return
+
+        amount_per_user = round(view.amount / len(participants), view.token_info['precision'])
+        price = await get_cached_price_async(view.token_info)
+        value_per_user = round(amount_per_user * price, 4) if price else None
+        view.embed.title = "🎊 Airdrop Results 🎊"
+        view.embed.description = (
+            f"**Airdrop Concluded!**\n\n"
+            f"👥 **Total Participants:** {len(participants)}\n"
+            f"🎁 **Reward per User:** {self.format_quantity(amount_per_user, view.token_info)}\n"
+            f"💵 **Value per User:** {'${:.4f}'.format(value_per_user) if value_per_user else 'Price unavailable'}\n\n"
+            f"✨ Thank you for participating in the Tempest Airdrop!"
+        )
+        view.embed.color = discord.Color.green()
+        view.embed.set_image(url="https://i.ibb.co/wHzFqtT/airdrop.png")  # Placeholder banner image
+        for user_id in participants:
+            await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                {"user_id": str(user_id)},
+                {"$inc": {view.token_info['symbol']: amount_per_user}},
+                upsert=True
+            ))
+        try:
+            await view.message.edit(embed=view.embed)
+        except discord.HTTPException as e:
+            logging.error(f"Failed to edit concluded airdrop message {view.message.id}: {e}")
+        await loop.run_in_executor(None, lambda: self.airdrops_collection.delete_one({"message_id": message_id}))
+        logging.info(f"Removed completed airdrop {message_id} after distribution.")
+
+    @commands.hybrid_command(
+        name="airdrop",
+        description="Start an airdrop event with a specified token amount and duration (e.g., 10s, 5m, 2h)."
+    )
+    @app_commands.describe(
+        amount="The amount of tokens to distribute (e.g., 1.5)",
+        token="The token symbol (e.g., WAX, SHIT)",
+        duration="Duration of the airdrop (e.g., 10s, 5m, 2h)"
+    )
+    async def airdrop(self, ctx: commands.Context, amount: float, token: str, duration: str):
+        loop = asyncio.get_event_loop()
+        if amount <= 0:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Amount",
+                description="Amount must be positive. Example: `-airdrop 1.5 WAX 60s` or `/airdrop amount:1.5 token:WAX duration:60s`",
+                color=discord.Color.red(),
+                timestamp=datetime.now(timezone.utc)
+            ))
+            return
+
+        try:
+            duration_seconds = parse_duration(duration)
+        except ValueError as e:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Duration",
+                description=f"{str(e)} Example: `-airdrop 1.5 WAX 60s` or `/airdrop amount:1.5 token:WAX duration:5m`",
+                color=discord.Color.red(),
+                timestamp=datetime.now(timezone.utc)
+            ))
+            return
+
+        if duration_seconds <= 0:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Duration",
+                description="Duration must be positive. Example: `-airdrop 1.5 WAX 60s` or `/airdrop amount:1.5 token:WAX duration:60s`",
+                color=discord.Color.red(),
+                timestamp=datetime.now(timezone.utc)
+            ))
+            return
+
+        token = token.upper()
+        token_info = next((t for t in self.tokens if t["symbol"].upper() == token), None)
+        if not token_info:
+            available_tokens = ", ".join([f"{t['name']} ({t['symbol']})" for t in self.tokens])
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Token",
+                description=f"Token not supported. Available: {available_tokens}\nExample: `-airdrop 1.5 WAX 60s`",
+                color=discord.Color.red(),
+                timestamp=datetime.now(timezone.utc)
+            ))
+            return
+
+        # Validate amount against token precision
+        if round(amount, token_info['precision']) != amount:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Amount",
+                description=f"Amount must respect token precision ({token_info['precision']} decimals). Example: {1.0:.{token_info['precision']}f} {token}",
+                color=discord.Color.red(),
+                timestamp=datetime.now(timezone.utc)
+            ))
+            return
+
+        user_id = str(ctx.author.id)
+        user_wallet = await loop.run_in_executor(None, lambda: self.wallets_collection.find_one({"user_id": user_id}))
+        if not user_wallet or user_wallet.get(token_info["symbol"], 0) < amount:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Insufficient Balance",
+                description="Not enough balance. Check with `-balance`.",
+                color=discord.Color.red(),
+                timestamp=datetime.now(timezone.utc)
+            ))
+            return
+
+        await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+            {"user_id": user_id},
+            {"$inc": {token_info['symbol']: -amount}}
+        ))
+
+        price = await get_cached_price_async(token_info)
+        total_value = round(amount * price, 4) if price else None
+
+        embed = discord.Embed(
+            title="🎉 Tempest Airdrop Event 🎉",
+            description=(
+                f"An airdrop of **{self.format_quantity(amount, token_info)}** has begun!\n\n"
+                f"💵 **Estimated Value:** {'${:.4f}'.format(total_value) if total_value else 'Price unavailable'}\n"
+                f"⏳ **Time Remaining:** {format_time_hms(duration_seconds)}\n"
+                f"📊 **Progress:** [{'⬜' * 5}]\n"
+                f"👥 **Participants:** 0\n\n"
+                f"Click **Join Airdrop** to participate!"
+            ),
+            color=discord.Color.from_rgb(255, 215, 0),
+            timestamp=datetime.now(timezone.utc)
+        )
+        embed.set_thumbnail(url="https://i.ibb.co/dYL5x5k/logo.png")
+        embed.set_footer(text="Dtempest", icon_url=ctx.bot.user.avatar.url if ctx.bot.user.avatar else None)
+
+        message = await ctx.send(embed=embed)
+        view = AirdropView(token_info=token_info, amount=amount, message=message, embed=embed, cog=self)
+        await message.edit(view=view)
+
+        airdrop_data = {
+            "message_id": str(message.id),
+            "channel_id": str(ctx.channel.id),
+            "token_symbol": token_info["symbol"],
+            "amount": amount,
+            "duration": duration_seconds,
+            "start_time": datetime.now(timezone.utc).isoformat(),
+            "participants": [],
+            "user_id": user_id
+        }
+        try:
+            await loop.run_in_executor(None, lambda: self.airdrops_collection.insert_one(airdrop_data))
+            logging.info(f"Started new airdrop {message.id} with {self.format_quantity(amount, token_info)} for {format_time_hms(duration_seconds)}.")
+        except Exception as e:
+            logging.error(f"Failed to save airdrop {message.id} to MongoDB: {e}")
+            await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+                {"user_id": user_id},
+                {"$inc": {token_info['symbol']: amount}}
+            ))
+            await ctx.send(embed=discord.Embed(
+                title="❌ Airdrop Failed",
+                description="Failed to start airdrop due to internal error. Your tokens have been refunded.",
+                color=discord.Color.red(),
+                timestamp=datetime.now(timezone.utc)
+            ))
+            try:
+                await message.delete()
+            except discord.HTTPException:
+                pass
+            return
+
+        asyncio.create_task(self.run_airdrop_countdown(airdrop_data, view, user_id))
+
+    @airdrop.error
+    async def airdrop_error(self, ctx: commands.Context, error):
+        if isinstance(error, commands.MissingRequiredArgument) or isinstance(error, commands.BadArgument):
+            await ctx.send(embed=discord.Embed(
+                title="❌ Command Usage Error",
+                description=(
+                    "Correct format: `-airdrop <amount> <token> <duration>` or `/airdrop amount:<amount> token:<token> duration:<duration>`\n"
+                    "Example: `-airdrop 1.5 WAX 60s` or `/airdrop amount:1.5 token:WAX duration:5m`\n"
+                    "- `amount`: Positive number (e.g., 1.5)\n"
+                    "- `token`: Valid token (e.g., WAX)\n"
+                    "- `duration`: Duration like Xs, Xm, or Xh (e.g., 60s, 5m, 2h)"
+                ),
+                color=discord.Color.red(),
+                timestamp=datetime.now(timezone.utc)
+            ))
+
+    # ==================== TWITTER AIRDROP ====================
+    @commands.hybrid_command(
+        name="airdrop_twitter",
+        description="Start a Twitter follow airdrop"
+    )
+    @app_commands.describe(
+        amount="Token amount to distribute",
+        token="Token symbol (e.g., WAX, SHIT)",
+        twitter_handle="Your Twitter username (without @)"
+    )
+    async def airdrop_twitter(self, ctx: commands.Context, amount: float, token: str, twitter_handle: str):
+        """Start an airdrop for Twitter followers."""
+        await ctx.defer()
+        
+        # Validate amount
+        if amount <= 0:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Amount",
+                description="Amount must be positive.",
+                color=discord.Color.red()
+            ))
+            return
+        
+        # Get token info
+        token = token.upper()
+        token_info = next((t for t in self.tokens if t["symbol"].upper() == token), None)
+        if not token_info:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Token",
+                description=f"Token {token} not found.",
+                color=discord.Color.red()
+            ))
+            return
+        
+        # Validate user balance
+        user_id = str(ctx.author.id)
+        loop = asyncio.get_event_loop()
+        user_wallet = await loop.run_in_executor(None, lambda: self.wallets_collection.find_one({"user_id": user_id}))
+        
+        if not user_wallet or user_wallet.get(token_info["symbol"], 0) < amount:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Insufficient Balance",
+                description="Not enough balance to create this airdrop.",
+                color=discord.Color.red()
+            ))
+            return
+        
+        # Deduct tokens
+        await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+            {"user_id": user_id},
+            {"$inc": {token_info['symbol']: -amount}}
+        ))
+        
+        # Create embed
+        embed = discord.Embed(
+            title="🐦 Twitter Airdrop 🐦",
+            description=(
+                f"Follow **@TempestGame** on Twitter and reply with your wallet address to claim!\n\n"
+                f"💰 **Reward:** {self.format_quantity(amount, token_info)}\n"
+                f"🐥 **Your Twitter:** @{twitter_handle}\n\n"
+                f"📋 **Instructions:**\n"
+                f"1. Follow @TempestGame\n"
+                f"2. Reply to airdrop tweet with your WAX address\n"
+                f"3. Wait for verification\n"
+                f"4. Receive your tokens!"
+            ),
+            color=discord.Color.from_rgb(29, 161, 242),  # Twitter blue
+            timestamp=datetime.now(timezone.utc)
+        )
+        embed.set_thumbnail(url="https://i.ibb.co/dYL5x5k/logo.png")
+        embed.set_footer(text="Tempest Airdrop System")
+        
+        await ctx.send(embed=embed)
+        
+        # Log airdrop
+        logging.info(f"Twitter airdrop created by {user_id}: {amount} {token} for @{twitter_handle}")
+    
+    # ==================== DISCORD AIRDROP ====================
+    @commands.hybrid_command(
+        name="airdrop_discord",
+        description="Start a Discord join airdrop"
+    )
+    @app_commands.describe(
+        amount="Token amount to distribute",
+        token="Token symbol (e.g., WAX, SHIT)",
+        invite_link="Discord server invite link"
+    )
+    async def airdrop_discord(self, ctx: commands.Context, amount: float, token: str, invite_link: str):
+        """Start an airdrop for Discord server members."""
+        await ctx.defer()
+        
+        # Validate amount
+        if amount <= 0:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Amount",
+                description="Amount must be positive.",
+                color=discord.Color.red()
+            ))
+            return
+        
+        # Validate invite
+        if not invite_link.startswith("https://discord.gg/") and not invite_link.startswith("discord.gg/"):
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Invite",
+                description="Please provide a valid Discord invite link.",
+                color=discord.Color.red()
+            ))
+            return
+        
+        # Get token info
+        token = token.upper()
+        token_info = next((t for t in self.tokens if t["symbol"].upper() == token), None)
+        if not token_info:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Invalid Token",
+                description=f"Token {token} not found.",
+                color=discord.Color.red()
+            ))
+            return
+        
+        # Validate user balance
+        user_id = str(ctx.author.id)
+        loop = asyncio.get_event_loop()
+        user_wallet = await loop.run_in_executor(None, lambda: self.wallets_collection.find_one({"user_id": user_id}))
+        
+        if not user_wallet or user_wallet.get(token_info["symbol"], 0) < amount:
+            await ctx.send(embed=discord.Embed(
+                title="❌ Insufficient Balance",
+                description="Not enough balance to create this airdrop.",
+                color=discord.Color.red()
+            ))
+            return
+        
+        # Deduct tokens
+        await loop.run_in_executor(None, lambda: self.wallets_collection.update_one(
+            {"user_id": user_id},
+            {"$inc": {token_info['symbol']: -amount}}
+        ))
+        
+        # Create embed
+        embed = discord.Embed(
+            title="💬 Discord Airdrop 💬",
+            description=(
+                f"Join our Discord server and complete tasks to claim your reward!\n\n"
+                f"💰 **Reward:** {self.format_quantity(amount, token_info)}\n"
+                f"🔗 **Server:** {invite_link}\n\n"
+                f"📋 **How to claim:**\n"
+                f"1. Click the invite link above\n"
+                f"2. Complete server verification\n"
+                f"3. Go to #airdrops channel\n"
+                f"4. Post your WAX address\n"
+                f"5. Receive your tokens!"
+            ),
+            color=discord.Color.from_rgb(88, 101, 242),  # Discord blurple
+            timestamp=datetime.now(timezone.utc)
+        )
+        embed.add_field(name="📌 Note", value="Admins will verify your server membership before distributing rewards.", inline=False)
+        embed.set_thumbnail(url="https://i.ibb.co/dYL5x5k/logo.png")
+        embed.set_footer(text="Tempest Airdrop System")
+        
+        await ctx.send(embed=embed)
+        
+        # Log airdrop
+        logging.info(f"Discord airdrop created by {user_id}: {amount} {token} for {invite_link}")
+
+
+async def setup(bot):
+    await bot.add_cog(Airdrop(bot))

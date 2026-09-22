@@ -1,0 +1,311 @@
+import discord
+from discord.ext import commands
+from datetime import datetime, timedelta, timezone
+from pymongo import UpdateOne
+import logging
+import re
+import sys
+import os
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from price import get_token_price
+
+# ─────────────────────────────────────────────
+# Logging configuration
+# ─────────────────────────────────────────────
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s | %(levelname)-8s | %(name)s | %(message)s',
+    datefmt='%H:%M:%S'
+)
+logger = logging.getLogger('TipSystem')
+
+ACTIVE_TIME_WINDOW = timedelta(minutes=10)
+LOG_GUILD_ID   = 1280704703440879687
+LOG_CHANNEL_ID = 1345175138642956322
+
+# If a role tip has more than this many members, show a summary instead of all mentions
+MENTION_THRESHOLD = 20
+
+# Discord embed description limit
+EMBED_DESC_LIMIT = 2048
+
+# Token precision mapping
+TOKEN_PRECISIONS = {
+    'WAX':  8,
+    'SHIT': 6,
+    'AGAR': 8,
+    'DTX':  6,
+    'HAZE': 7,
+    'BGT':  8,
+    'DTEM': 8
+}
+
+def format_quantity(amount, token):
+    precision = TOKEN_PRECISIONS.get(token, 8)
+    return f"{amount:.{precision}f} {token}"
+
+
+def build_mentions_text(recipients: list, limit: int) -> str:
+    """
+    Build a mention string that fits within `limit` characters.
+    Appends '...and N more' if truncated.
+    """
+    parts   = []
+    current = 0
+    cutoff  = None
+
+    for i, m in enumerate(recipients):
+        mention = m.mention
+        if current + len(mention) + 1 > limit:
+            cutoff = len(recipients) - i
+            break
+        parts.append(mention)
+        current += len(mention) + 1
+
+    text = " ".join(parts)
+    if cutoff:
+        text += f"\n_...and **{cutoff}** more_"
+    return text
+
+
+class TipSystem(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        logger.info("TipSystem cog loaded successfully.")
+
+    @property
+    def tokens(self):
+        return getattr(self.bot, 'tokens', [])
+
+    async def send_log_message(self, sender, recipients, per_recipient_amount, token, total_amount):
+        """Sends a log message to the Discord log channel."""
+        try:
+            guild = self.bot.get_guild(LOG_GUILD_ID)
+            if not guild:
+                logger.warning(f"[LOG] Guild {LOG_GUILD_ID} not found.")
+                return
+            channel = guild.get_channel(LOG_CHANNEL_ID)
+            if not channel:
+                logger.warning(f"[LOG] Channel {LOG_CHANNEL_ID} not found.")
+                return
+
+            embed = discord.Embed(
+                title="💸 Tip Log",
+                color=discord.Color.blue(),
+                timestamp=datetime.now(timezone.utc)
+            )
+            embed.add_field(name="Sender",         value=sender.mention,                               inline=True)
+            embed.add_field(name="Recipients",      value=str(len(recipients)),                         inline=True)
+            embed.add_field(name="Per User",        value=format_quantity(per_recipient_amount, token), inline=True)
+            embed.add_field(name="Total Sent",      value=format_quantity(total_amount, token),         inline=True)
+            await channel.send(embed=embed)
+            logger.info(f"[LOG] Log sent to channel {LOG_CHANNEL_ID}.")
+        except Exception as e:
+            logger.error(f"[LOG] Failed to send log: {e}", exc_info=True)
+
+    @commands.hybrid_command(name="tip", description="Send tips to a user, role, or active users")
+    async def tip(self, ctx, recipient: str = None, amount: float = None, token: str = None):
+
+        logger.info(
+            f"[TIP] Invoked by {ctx.author} (id={ctx.author.id}) | "
+            f"recipient='{recipient}' | amount={amount} | token={token} | "
+            f"is_slash={ctx.interaction is not None}"
+        )
+
+        # ── DEFER IMMEDIATELY — prevents Discord 3s timeout on slash commands ──
+        if ctx.interaction:
+            await ctx.interaction.response.defer(ephemeral=False)
+            logger.debug("[TIP] Slash interaction deferred.")
+
+        # ── Validate arguments ─────────────────────────────────────────────────
+        if not recipient or amount is None or token is None:
+            logger.warning("[TIP] Missing arguments.")
+            await ctx.send("❌ **Usage**: `/tip <@user/@role/active> <amount> <token>`", ephemeral=True)
+            return
+
+        if amount <= 0:
+            logger.warning(f"[TIP] Non-positive amount: {amount}")
+            await ctx.send("❌ **Error**: Amount must be positive.", ephemeral=True)
+            return
+
+        token = token.upper()
+        logger.debug(f"[TIP] Token → {token}")
+
+        # ── Sender wallet ──────────────────────────────────────────────────────
+        sender_id     = str(ctx.author.id)
+        sender_wallet = self.bot.wallets_collection.find_one({'user_id': sender_id})
+        logger.debug(f"[TIP] Sender wallet found: {sender_wallet is not None}")
+
+        if not sender_wallet:
+            logger.warning(f"[TIP] No wallet for {ctx.author} (id={sender_id})")
+            await ctx.send("❌ **No Wallet**: Use /deposit to get started.", ephemeral=True)
+            return
+
+        def get_val(doc, key):
+            if not doc: return 0.0
+            return doc.get(key, doc.get('balances', {}).get(key, 0.0))
+
+        sender_balance = get_val(sender_wallet, token)
+        logger.info(f"[TIP] Sender balance: {sender_balance} {token}")
+
+        recipients = []
+
+        # ─────────────────────────────────────────────
+        # RECIPIENT DETECTION
+        # ─────────────────────────────────────────────
+        if recipient.lower() == "active":
+            logger.info("[TIP] Mode: ACTIVE")
+            now = datetime.now(timezone.utc)
+            async for msg in ctx.channel.history(limit=100):
+                if not msg.author.bot and (now - msg.created_at) <= ACTIVE_TIME_WINDOW:
+                    if msg.author.id != ctx.author.id:
+                        recipients.append(msg.author)
+            recipients = list(set(recipients))
+            logger.info(f"[TIP] Active users: {len(recipients)}")
+
+        else:
+            if ctx.guild:
+                logger.debug("[TIP] Chunking guild...")
+                await ctx.guild.chunk()
+                logger.debug(f"[TIP] Members in cache: {len(ctx.guild.members)}")
+
+            user_ids = re.findall(r'<@!?(\d+)>', recipient)
+            role_ids = re.findall(r'<@&(\d+)>',  recipient)
+            logger.debug(f"[TIP] user_ids={user_ids} | role_ids={role_ids} | raw='{recipient}'")
+
+            if user_ids:
+                logger.info(f"[TIP] Mode: USER → {user_ids}")
+                for uid in user_ids:
+                    member = ctx.guild.get_member(int(uid))
+                    logger.debug(f"[TIP]   uid={uid} → {member}")
+                    if member:
+                        recipients.append(member)
+
+            elif role_ids:
+                logger.info(f"[TIP] Mode: ROLE → {role_ids}")
+                for rid in role_ids:
+                    role = ctx.guild.get_role(int(rid))
+                    logger.debug(f"[TIP]   rid={rid} → '{getattr(role,'name',None)}'")
+                    if role:
+                        # guild.members is reliable; role.members is not for large/default roles
+                        role_members = [m for m in ctx.guild.members if role in m.roles]
+                        logger.info(
+                            f"[TIP]   '{role.name}' → {len(role_members)} total "
+                            f"({sum(1 for m in role_members if m.bot)} bots, "
+                            f"{sum(1 for m in role_members if not m.bot)} humans)"
+                        )
+                        recipients.extend(role_members)
+
+            else:
+                logger.info(f"[TIP] Mode: FALLBACK for '{recipient}'")
+                try:
+                    member = await commands.MemberConverter().convert(ctx, recipient)
+                    logger.debug(f"[TIP]   Resolved member: {member}")
+                    recipients.append(member)
+                except commands.MemberNotFound:
+                    try:
+                        role = await commands.RoleConverter().convert(ctx, recipient)
+                        logger.debug(f"[TIP]   Resolved role: {role.name}")
+                        role_members = [m for m in ctx.guild.members if role in m.roles]
+                        logger.info(f"[TIP]   Fallback role '{role.name}' → {len(role_members)} members")
+                        recipients.extend(role_members)
+                    except commands.RoleNotFound:
+                        logger.warning(f"[TIP] Could not resolve '{recipient}'.")
+                        await ctx.send("❌ **Error**: No valid user or role found.", ephemeral=True)
+                        return
+
+        # ── Remove duplicates and self ─────────────────────────────────────────
+        before     = len(recipients)
+        recipients = list(set([m for m in recipients if m.id != ctx.author.id]))
+        logger.info(f"[TIP] After dedup+self-filter: {len(recipients)} (was {before})")
+
+        if not recipients:
+            logger.warning("[TIP] No valid recipients.")
+            await ctx.send("❌ **Error**: No valid recipients found.", ephemeral=True)
+            return
+
+        total_recipients     = len(recipients)
+        per_recipient_amount = amount / total_recipients
+        logger.info(f"[TIP] Split: {amount} ÷ {total_recipients} = {per_recipient_amount} {token} each")
+
+        # ── Balance check ──────────────────────────────────────────────────────
+        if sender_balance < amount:
+            logger.warning(f"[TIP] Insufficient: has={sender_balance}, needs={amount}")
+            await ctx.send(
+                f"❌ **Insufficient Balance**: You have `{format_quantity(sender_balance, token)}`",
+                ephemeral=True
+            )
+            return
+
+        # ── Deduct from sender ─────────────────────────────────────────────────
+        self.bot.wallets_collection.update_one(
+            {'user_id': sender_id},
+            {'$inc': {token: -amount}}
+        )
+        logger.info(f"[TIP] Deducted {amount} {token} from {ctx.author} (id={sender_id})")
+
+        # ── USD from price cache ───────────────────────────────────────────────
+        usd_text = ""
+        try:
+            if hasattr(self.bot, 'price_cache'):
+                price = self.bot.price_cache.get(token.lower())
+                logger.debug(f"[TIP] Price for {token}: {price}")
+                if price:
+                    usd_text = f" (~${(amount * price):.2f} USD)"
+        except Exception as e:
+            logger.warning(f"[TIP] Price error: {e}")
+
+        # ── Credit recipients via bulk_write (single DB round-trip) ───────────
+        # Instead of N individual update_one calls (slow for large roles),
+        # we send all operations in one batch — much faster and avoids timeouts.
+        bulk_ops = [
+            UpdateOne(
+                {'user_id': str(m.id)},
+                {'$inc': {token: per_recipient_amount}},
+                upsert=True
+            )
+            for m in recipients
+        ]
+        self.bot.wallets_collection.bulk_write(bulk_ops, ordered=False)
+        logger.info(f"[TIP] bulk_write: credited {len(bulk_ops)} wallets in one operation.")
+
+        logger.info(
+            f"[TIP] ✅ Complete! {ctx.author} → {total_recipients} recipients | "
+            f"{per_recipient_amount} {token} each | total={amount} {token}"
+        )
+
+        # ── Build embed ────────────────────────────────────────────────────────
+        header = (
+            f"💸 **{ctx.author.display_name}** tipped "
+            f"**{format_quantity(amount, token)}**{usd_text}\n"
+            f"▸ **{format_quantity(per_recipient_amount, token)}** each "
+            f"→ **{total_recipients}** recipient(s)\n\n"
+        )
+
+        if total_recipients <= MENTION_THRESHOLD:
+            # Small group: show all mentions
+            mentions_budget = EMBED_DESC_LIMIT - len(header)
+            body = build_mentions_text(recipients, limit=mentions_budget)
+            logger.debug(f"[TIP] Embed mode: full mentions ({total_recipients} recipients)")
+        else:
+            # Large group: show first few + summary to keep embed clean and fast
+            preview       = " ".join([m.mention for m in recipients[:10]])
+            remaining     = total_recipients - 10
+            body          = f"{preview}\n_...and **{remaining}** more_"
+            logger.debug(f"[TIP] Embed mode: summary (too many to list: {total_recipients})")
+
+        description = header + body
+        logger.debug(f"[TIP] Embed description length: {len(description)} / {EMBED_DESC_LIMIT} chars")
+
+        embed = discord.Embed(
+            description=description,
+            color=discord.Color.green(),
+            timestamp=datetime.now(timezone.utc)
+        )
+
+        await ctx.send(embed=embed)
+        await self.send_log_message(ctx.author, recipients, per_recipient_amount, token, amount)
+
+
+async def setup(bot):
+    await bot.add_cog(TipSystem(bot))

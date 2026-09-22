@@ -1,0 +1,200 @@
+import discord
+from discord.ext import commands
+from datetime import datetime, timezone
+
+class RulesCog(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+
+    @commands.hybrid_command(
+        name="rules",
+        description="Display the official Tempest community rules and guidelines."
+    )
+    @commands.guild_only()
+    async def rules(self, ctx: commands.Context):
+        """Sends an embed with Tempest community rules and guidelines."""
+        await ctx.defer(ephemeral=False)
+
+        embed = discord.Embed(
+            title="⚡ Tempest Community Rules",
+            description=(
+                "╔═══════════════════════════════════╗\n"
+                "║  **Welcome to the Tempest Storm!**  ║\n"
+                "╚═══════════════════════════════════╝\n\n"
+                "**Ride the waves with us!** Join our vibrant community where traders, gamers, and crypto enthusiasts "
+                "unite under one banner. These rules keep our storm organized and our community thriving! 🌩️\n"
+            ),
+            color=discord.Color.from_rgb(138, 43, 226),  # Purple storm
+            timestamp=datetime.now(timezone.utc)
+        )
+
+        # Rule 1
+        embed.add_field(
+            name="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+            value="",
+            inline=False
+        )
+        
+        embed.add_field(
+            name="1️⃣ Respect Everyone",
+            value=(
+                "> Be respectful to all members, staff, and visitors.\n"
+                "> • No harassment, hate speech, or discrimination\n"
+                "> • Treat others as you want to be treated\n"
+                "> • Disagreements are fine, disrespect is not"
+            ),
+            inline=False
+        )
+
+        # Rule 2
+        embed.add_field(
+            name="2️⃣ No Spam or Self-Promotion",
+            value=(
+                "> Keep the channels clean and organized.\n"
+                "> • No excessive messages, emojis, or caps\n"
+                "> • No advertising without permission\n"
+                "> • Use appropriate channels for specific topics"
+            ),
+            inline=False
+        )
+
+        # Rule 3
+        embed.add_field(
+            name="3️⃣ Safe Trading Environment",
+            value=(
+                "> Tempest promotes safe and fair trading.\n"
+                "> • No scamming or fraudulent activities\n"
+                "> • Always use official bot commands\n"
+                "> • Report suspicious behavior to moderators"
+            ),
+            inline=False
+        )
+
+        # Rule 4
+        embed.add_field(
+            name="4️⃣ NSFW & Inappropriate Content",
+            value=(
+                "> Keep content family-friendly.\n"
+                "> • No NSFW, gore, or disturbing content\n"
+                "> • No illegal content or activities\n"
+                "> • Follow Discord's Terms of Service"
+            ),
+            inline=False
+        )
+
+        # Rule 5
+        embed.add_field(
+            name="5️⃣ Use Channels Properly",
+            value=(
+                "> Every channel has a purpose.\n"
+                "> • Read channel descriptions before posting\n"
+                "> • Keep conversations on-topic\n"
+                "> • Use bot commands in designated channels"
+            ),
+            inline=False
+        )
+
+        # Rule 6
+        embed.add_field(
+            name="6️⃣ Privacy & Security",
+            value=(
+                "> Protect yourself and others.\n"
+                "> • Don't share personal information publicly\n"
+                "> • Never share private keys or passwords\n"
+                "> • Be cautious with DMs from unknown users"
+            ),
+            inline=False
+        )
+
+        # Rule 7
+        embed.add_field(
+            name="7️⃣ Listen to Staff",
+            value=(
+                "> Our moderators keep the peace.\n"
+                "> • Follow staff instructions promptly\n"
+                "> • Don't argue with moderation decisions publicly\n"
+                "> • Contact staff via tickets for concerns"
+            ),
+            inline=False
+        )
+
+        # Rule 8
+        embed.add_field(
+            name="8️⃣ Account & Alt Restrictions",
+            value=(
+                "> One main account per person.\n"
+                "> • No alt accounts for abuse or ban evasion\n"
+                "> • Farming with alts is prohibited\n"
+                "> • Report stolen or compromised accounts"
+            ),
+            inline=False
+        )
+
+        embed.add_field(
+            name="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+            value="",
+            inline=False
+        )
+
+        # Consequences
+        embed.add_field(
+            name="⚠️ Rule Violations",
+            value=(
+                "```diff\n"
+                "- Minor: Warning + Verbal reminder\n"
+                "- Moderate: Temporary mute or timeout\n"
+                "- Severe: Kick or temporary ban\n"
+                "+ Repeated: Permanent ban from Tempest\n"
+                "```"
+            ),
+            inline=True
+        )
+
+        # Support
+        embed.add_field(
+            name="💬 Need Help?",
+            value=(
+                "```yaml\n"
+                "Questions: Ask in general chat\n"
+                "Issues: Open a support ticket\n"
+                "Reports: Contact moderators\n"
+                "```"
+            ),
+            inline=True
+        )
+
+        embed.add_field(
+            name="━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+            value="",
+            inline=False
+        )
+
+        # Footer section
+        embed.add_field(
+            name="🌟 Together We Storm",
+            value=(
+                "*By participating in Tempest, you agree to follow these rules. "
+                "Our goal is to create a positive, inclusive, and exciting community for everyone.*\n\n"
+                "**Thank you for being part of the Tempest family!** ⚡\n"
+                "> Use `-help` to see all available commands\n"
+                "> Use `-balance` to check your wallet\n"
+                "> Use `-faucet` to claim free tokens every hour"
+            ),
+            inline=False
+        )
+
+        # Embed Styling
+        embed.set_thumbnail(url="https://i.ibb.co/dYL5x5k/logo.png")
+        embed.set_footer(
+            text="Tempest Community • Rules & Guidelines v2.0",
+            icon_url=self.bot.user.avatar.url if self.bot.user.avatar else None
+        )
+        embed.set_author(
+            name="Tempest Moderation Team",
+            icon_url=ctx.guild.emoji.url if ctx.guild.emoji else None
+        )
+
+        await ctx.send(embed=embed)
+
+async def setup(bot):
+    await bot.add_cog(RulesCog(bot))

@@ -1,0 +1,75 @@
+import asyncio
+import pyntelope
+import json
+import os
+from dotenv import load_dotenv
+
+async def main():
+    print("Iniciando prueba con pyntelope 0.8.6 + FIX FINAL REAL")
+
+    # Cargar .env
+    load_dotenv()
+
+    # Red WAX
+    net = pyntelope.WaxMainnet()
+
+    # Clave privada
+    private_key = os.getenv("WAX_PRIVATE_KEY")
+
+    if not private_key:
+        raise ValueError("No se encontró WAX_PRIVATE_KEY en el .env")
+
+    from_account = "tempestgame1"
+    to_account = "3bvqu.wam"
+    asset_id = 1099961878264
+    memo = "Test retiro"
+
+    # ✅ FIX DEFINITIVO REAL
+    data = [
+        pyntelope.Data(name="from", value=pyntelope.types.Name(from_account)),
+        pyntelope.Data(name="to", value=pyntelope.types.Name(to_account)),
+        pyntelope.Data(
+            name="asset_ids",
+            value=pyntelope.types.Array(
+                type_=pyntelope.types.Uint64,
+                values=[pyntelope.types.Uint64(asset_id)]
+            )
+        ),
+        pyntelope.Data(name="memo", value=pyntelope.types.String(memo))
+    ]
+
+    auth = pyntelope.Authorization(
+        actor=from_account,
+        permission="active"
+    )
+
+    action = pyntelope.Action(
+        account="atomicassets",
+        name="transfer",
+        data=data,
+        authorization=[auth]
+    )
+
+    raw_tx = pyntelope.Transaction(actions=[action])
+
+    linked_tx = raw_tx.link(net=net)
+
+    signed_tx = linked_tx.sign(key=private_key)
+
+    try:
+        resp = signed_tx.send()
+
+        print("✅ ÉXITO!")
+        print(json.dumps(resp, indent=4))
+
+        if "transaction_id" in resp:
+            print("Transaction ID:", resp["transaction_id"])
+
+    except Exception as e:
+        print("❌ ERROR al enviar:", str(e))
+        import traceback
+        traceback.print_exc()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

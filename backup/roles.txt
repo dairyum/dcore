@@ -1,0 +1,167 @@
+import discord
+from discord.ext import commands
+from discord import app_commands
+import os
+import json
+
+# Lista de tokens y sus símbolos
+tokens = {
+    "TEM": "TEM",
+    "SHIT": "SHIT"
+}
+
+# Path to the JSON file where role store data will be saved
+ROLE_STORE_FILE = "addroles.json"
+
+# Load existing role stores from the JSON file if it exists
+if os.path.exists(ROLE_STORE_FILE):
+    with open(ROLE_STORE_FILE, "r") as file:
+        role_stores = json.load(file)
+else:
+    role_stores = {}
+
+# Helper function to save role stores to the JSON file
+def save_role_stores():
+    with open(ROLE_STORE_FILE, "w") as file:
+        json.dump(role_stores, file, indent=4)
+
+class RoleStore(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+
+    # Hybrid command to add roles to the store
+    @commands.hybrid_command(
+        name='addrole',
+        description='Add a role to the role store.'
+    )
+    @commands.has_permissions(administrator=True)
+    @app_commands.describe(role='The role to add to the store', cost='Cost of the role', token_symbol='Symbol of the token to use')
+    async def add_role_to_store(self, ctx: commands.Context, role: discord.Role, cost: int, token_symbol: str):
+        token_symbol = token_symbol.upper()
+
+        # Verificar si el token es válido
+        if token_symbol not in tokens:
+            await ctx.send(f"The token {token_symbol} is not available.")
+            return
+
+        guild_id = str(ctx.guild.id)
+
+        if guild_id not in role_stores:
+            role_stores[guild_id] = []
+
+        # Añadir el rol y su costo a la tienda de roles
+        role_stores[guild_id].append({
+            'role_id': role.id,
+            'role_name': role.name,
+            'cost': cost,
+            'token': token_symbol,
+        })
+
+        # Guardar los cambios en el archivo JSON
+        save_role_stores()
+
+        await ctx.send(f"The role {role.name} has been added to the store with a cost of {cost} {token_symbol}.")
+
+    # Hybrid command to show the role store
+    @commands.hybrid_command(
+        name='rolestore',
+        description='Show the available roles in the store.'
+    )
+    async def rolestore(self, ctx: commands.Context):
+        guild_id = str(ctx.guild.id)
+
+        if guild_id not in role_stores or not role_stores[guild_id]:
+            await ctx.send("There are no roles available for purchase in this server.")
+            return
+
+        embed = discord.Embed(
+            title="Role Store",
+            description="Welcome to the Role Store! Here you can buy roles using your tokens.",
+            color=discord.Color.gold()
+        )
+
+        view = discord.ui.View()
+
+        # Add role information to the embed
+        for item in role_stores[guild_id]:
+            role = discord.utils.get(ctx.guild.roles, id=item['role_id'])
+            if not role:
+                continue  # Skip if role no longer exists
+            cost = item['cost']
+            token = item['token']
+            embed.add_field(name=role.name, value=f"Cost: {cost} {token}", inline=False)
+
+            # Create a button to buy roles with role name as label and role ID in custom_id
+            button = discord.ui.Button(label=role.name, style=discord.ButtonStyle.green, custom_id=f"buy_{role.id}")
+            view.add_item(button)
+
+        # Handle button clicks
+        async def button_callback(interaction: discord.Interaction):
+            if interaction.user != ctx.author:
+                await interaction.response.send_message("You cannot buy this role for another user.", ephemeral=True)
+                return
+
+            # Extract role ID from custom_id
+            role_id = int(interaction.data['custom_id'].split('_')[1])
+            item = next((i for i in role_stores[guild_id] if i['role_id'] == role_id), None)
+
+            if not item:
+                await interaction.response.send_message("Role not found in the store.", ephemeral=True)
+                return
+
+            role = discord.utils.get(ctx.guild.roles, id=role_id)
+            if not role:
+                await interaction.response.send_message("This role is no longer available.", ephemeral=True)
+                return
+
+            token = item['token']
+            cost = item['cost']
+
+            # Fetch user's token balance
+            user_wallet = self.bot.wallets_collection.find_one({'user_id': str(interaction.user.id)})
+            current_token_balance = user_wallet.get('balances', {}).get(token, 0)
+
+            if current_token_balance < cost:
+                await interaction.response.send_message(f"You do not have enough {token} to buy the {role.name} role. You need {cost} {token}.", ephemeral=True)
+                return
+
+            # Deduct the cost from the user's balance
+            result = self.bot.wallets_collection.update_one(
+                {'user_id': str(interaction.user.id)},
+                {'$inc': {f'balances.{token}': -cost}},
+                upsert=True
+            )
+
+            if result.modified_count == 0 and result.upserted_id is None:
+                await interaction.response.send_message(f"Error processing the transaction. Please contact an administrator.", ephemeral=True)
+                return
+
+            # Assign the role to the user
+            try:
+                await interaction.user.add_roles(role)
+                await interaction.response.send_message(f"Congratulations! You have purchased the {role.name} role for {cost} {token}.", ephemeral=False)
+            except discord.Forbidden:
+                # Revert the transaction if role assignment fails
+                self.bot.wallets_collection.update_one(
+                    {'user_id': str(interaction.user.id)},
+                    {'$inc': {f'balances.{token}': cost}}
+                )
+                await interaction.response.send_message(f"Error: The bot doesn't have permission to assign the {role.name} role. Your {token} has been refunded. Please contact an administrator.", ephemeral=True)
+            except discord.HTTPException:
+                # Revert the transaction if role assignment fails due to other HTTP errors
+                self.bot.wallets_collection.update_one(
+                    {'user_id': str(interaction.user.id)},
+                    {'$inc': {f'balances.{token}': cost}}
+                )
+                await interaction.response.send_message(f"Error: Unable to assign the {role.name} role due to a server issue. Your {token} has been refunded. Please try again later or contact an administrator.", ephemeral=True)
+
+        # Attach the callback function to the button
+        for button in view.children:
+            button.callback = button_callback
+
+        # Send the role store embed with the buttons
+        await ctx.send(embed=embed, view=view)
+
+# Setup the cog
+async def setup(bot):
+    await bot.add_cog(RoleStore(bot))

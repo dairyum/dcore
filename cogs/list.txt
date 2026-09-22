@@ -1,0 +1,206 @@
+import discord
+from discord.ext import commands
+import asyncio
+from datetime import datetime, timezone
+import logging
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("list")
+
+class ListServers(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.db = bot.guilds_collection
+
+    async def get_invite(self, guild: discord.Guild):
+        """Try to get or create a permanent invite link."""
+        # Check DB first
+        doc = self.db.find_one({"id": guild.id})
+        if doc and doc.get('invite') and "discord.gg" in str(doc['invite']):
+            return doc['invite']
+
+        # Try to create a permanent invite in a text channel
+        for channel in guild.text_channels:
+            try:
+                if channel.permissions_for(guild.me).create_instant_invite:
+                    invite = await channel.create_invite(
+                        max_age=0,
+                        max_uses=0,
+                        reason="DTEMPEST server listing"
+                    )
+                    return invite.url
+            except (discord.Forbidden, discord.HTTPException):
+                continue
+        
+        # Try voice channels if text channels fail
+        for channel in guild.voice_channels:
+            try:
+                if channel.permissions_for(guild.me).create_instant_invite:
+                    invite = await channel.create_invite(
+                        max_age=0,
+                        max_uses=0,
+                        reason="DTEMPEST server listing"
+                    )
+                    return invite.url
+            except (discord.Forbidden, discord.HTTPException):
+                continue
+        
+        return None
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        """Sync guilds when bot starts."""
+        await self.sync_guilds()
+
+    async def sync_guilds(self):
+        """Sync current bot guilds with MongoDB — purges stale entries."""
+        await self.bot.wait_until_ready()
+        await asyncio.sleep(10)  # Wait for guild cache to populate
+        
+        if not self.bot.guilds:
+            logger.warning("[Core] No guilds cached yet. Skipping sync.")
+            return
+
+        current_ids = {g.id for g in self.bot.guilds}
+        logger.info(f"[Core] Found {len(current_ids)} guilds. Syncing to MongoDB...")
+
+        # Remove entries for guilds the bot is no longer in
+        result = self.db.delete_many({"id": {"$nin": list(current_ids)}})
+        if result.deleted_count > 0:
+            logger.info(f"[Core] Purged {result.deleted_count} stale guild entries.")
+
+        # Upsert current guilds
+        synced = 0
+        for guild in self.bot.guilds:
+            invite = await self.get_invite(guild)
+            self.db.update_one(
+                {"id": guild.id},
+                {"$set": {
+                    "name": guild.name,
+                    "id": guild.id,
+                    "member_count": guild.member_count,
+                    "invite": invite,
+                    "updated_at": datetime.now(timezone.utc).isoformat()
+                }},
+                upsert=True
+            )
+            synced += 1
+            await asyncio.sleep(0.5)  # Avoid rate limits
+
+        logger.info(f"[Core] Synced {synced} guilds to MongoDB.")
+
+    @commands.Cog.listener()
+    async def on_guild_join(self, guild):
+        """Add new guild when bot joins."""
+        invite = await self.get_invite(guild)
+        self.db.update_one(
+            {"id": guild.id},
+            {"$set": {
+                "name": guild.name,
+                "id": guild.id,
+                "member_count": guild.member_count,
+                "invite": invite,
+                "updated_at": datetime.now(timezone.utc).isoformat()
+            }},
+            upsert=True
+        )
+        logger.info(f"[Core] Joined {guild.name} ({guild.id}). Network updated.")
+
+    @commands.Cog.listener()
+    async def on_guild_remove(self, guild):
+        """Remove guild when bot leaves."""
+        self.db.delete_one({"id": guild.id})
+        logger.info(f"[Core] Left {guild.name} ({guild.id}). Network updated.")
+
+    @commands.hybrid_command(
+        name="servers",
+        description="🌐 View the DTEMPEST global server network."
+    )
+    async def servers(self, ctx: commands.Context):
+        """Interactive server list with pagination."""
+        await ctx.defer()
+        
+        # Load data from DB
+        guilds_data = list(self.db.find().sort("member_count", -1))
+        total_members = sum(g.get('member_count', 0) for g in guilds_data)
+
+        if not guilds_data:
+            await ctx.send("📡 No connected nodes found in the protocol.")
+            return
+
+        class Paginator(discord.ui.View):
+            def __init__(self, data, author, total_m):
+                super().__init__(timeout=120)
+                self.data = data
+                self.author = author
+                self.total_m = total_m
+                self.page = 0
+                self.per_page = 6
+                self.max_page = max(0, (len(data) - 1) // self.per_page)
+
+            def make_embed(self):
+                start = self.page * self.per_page
+                end = start + self.per_page
+                chunk = self.data[start:end]
+
+                embed = discord.Embed(
+                    title="⚡ DTEMPEST NETWORK NODES",
+                    description=(
+                        f"╔══════════════════════════════════════╗\n"
+                        f"║    **OPERATIONAL SERVER REGISTRY**   ║\n"
+                        f"╚══════════════════════════════════════╝\n\n"
+                        f"🌐 **Nodes:** `{len(self.data)}`\n"
+                        f"👥 **Total Users:** `{self.total_m:,}`"
+                    ),
+                    color=0x00BFFF,
+                    timestamp=datetime.now(timezone.utc)
+                )
+
+                for i, g in enumerate(chunk, start=start+1):
+                    emoji = "🏰" if g['member_count'] > 1000 else "🏢" if g['member_count'] > 100 else "📡"
+                    invite_link = g.get('invite')
+                    if invite_link and "discord.gg" in invite_link:
+                        invite_text = f"[🔗 Join Node]({invite_link})"
+                    else:
+                        invite_text = "*🔒 Private Node*"
+                    
+                    embed.add_field(
+                        name=f"{emoji} **#{i} {g['name'][:25]}**",
+                        value=(
+                            f"```yaml\n"
+                            f"Members: {g['member_count']:,}\n"
+                            f"ID: {g['id']}\n"
+                            f"```\n{invite_text}"
+                        ),
+                        inline=True
+                    )
+
+                embed.set_footer(text=f"DTEMPEST Protocol v2.1 • Page {self.page+1}/{self.max_page+1}")
+                embed.set_thumbnail(url="https://i.ibb.co/dYL5x5k/logo.png")
+                return embed
+
+            @discord.ui.button(label="⬅️", style=discord.ButtonStyle.secondary, custom_id="prev_page")
+            async def prev(self, interaction: discord.Interaction, button: discord.ui.Button):
+                if interaction.user != self.author:
+                    await interaction.response.send_message("❌ Not your session.", ephemeral=True)
+                    return
+                self.page = max(0, self.page - 1)
+                await interaction.response.edit_message(embed=self.make_embed(), view=self)
+
+            @discord.ui.button(label="➡️", style=discord.ButtonStyle.secondary, custom_id="next_page")
+            async def next(self, interaction: discord.Interaction, button: discord.ui.Button):
+                if interaction.user != self.author:
+                    await interaction.response.send_message("❌ Not your session.", ephemeral=True)
+                    return
+                self.page = min(self.max_page, self.page + 1)
+                await interaction.response.edit_message(embed=self.make_embed(), view=self)
+
+            async def on_timeout(self):
+                for item in self.children:
+                    item.disabled = True
+
+        view = Paginator(guilds_data, ctx.author, total_members)
+        await ctx.send(embed=view.make_embed(), view=view)
+
+async def setup(bot):
+    await bot.add_cog(ListServers(bot))

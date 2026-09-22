@@ -1,0 +1,57 @@
+# Environment variables & Secrets
+.env
+config/config.json
+dashboard/.env
+
+# JavaScript dependencies and build output
+node_modules/
+dashboard/node_modules/
+dashboard/dist/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Logs
+*.log
+bot.log
+
+# Databases / States
+*.json.tmp
+blocks.json
+mining.json
+lottery.json
+trades.json
+
+# Images / Temporary
+temp_images/
+
+# IDE
+.vscode/
+.idea/
+.claude/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db

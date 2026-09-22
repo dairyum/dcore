@@ -1,0 +1,397 @@
+import discord
+from discord.ext import commands, tasks
+from discord.ui import Button, View
+from discord import app_commands
+from datetime import datetime, timedelta, timezone
+import random
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+def parse_duration(duration_str: str) -> timedelta | None:
+    """Parse duration string like '1h 30m 15s'."""
+    duration = timedelta()
+    for part in duration_str.split():
+        if part.endswith("h"):
+            duration += timedelta(hours=int(part[:-1]))
+        elif part.endswith("m"):
+            duration += timedelta(minutes=int(part[:-1]))
+        elif part.endswith("s"):
+            duration += timedelta(seconds=int(part[:-1]))
+        else:
+            return None
+    return duration
+
+
+def format_duration(td: timedelta) -> str:
+    total = int(td.total_seconds())
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    parts = []
+    if h: parts.append(f"{h}h")
+    if m: parts.append(f"{m}m")
+    if s or not parts: parts.append(f"{s}s")
+    return " ".join(parts)
+
+
+class LotteryButtonView(View):
+    def __init__(self, bot, lottery_id: str):
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.lottery_id = lottery_id
+
+    @discord.ui.button(label="Buy 1 Ticket", style=discord.ButtonStyle.primary, emoji="🎟️")
+    async def buy_one(self, interaction: discord.Interaction, button: Button):
+        await self._buy_tickets(interaction, 1)
+
+    @discord.ui.button(label="Buy 5 Tickets", style=discord.ButtonStyle.success, emoji="🎟️")
+    async def buy_five(self, interaction: discord.Interaction, button: Button):
+        await self._buy_tickets(interaction, 5)
+
+    @discord.ui.button(label="Buy 10 Tickets", style=discord.ButtonStyle.secondary, emoji="🎟️")
+    async def buy_ten(self, interaction: discord.Interaction, button: Button):
+        await self._buy_tickets(interaction, 10)
+
+    @discord.ui.button(label="Buy 20 Tickets", style=discord.ButtonStyle.danger, emoji="🎟️")
+    async def buy_twenty(self, interaction: discord.Interaction, button: Button):
+        await self._buy_tickets(interaction, 20)
+
+    async def _buy_tickets(self, interaction: discord.Interaction, num: int):
+        cog = self.bot.get_cog("LotterySystem")
+        if not cog:
+            await interaction.response.send_message("Lottery system not available.", ephemeral=True)
+            return
+
+        success, msg = await cog.handle_ticket_purchase(interaction, interaction.user, num, self.lottery_id)
+        await interaction.response.send_message(msg, ephemeral=True)
+
+
+class LotterySystem(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.col = bot.db["lotteries"]
+        self.check_lotteries.start()
+
+    @tasks.loop(seconds=30)
+    async def check_lotteries(self):
+        now = datetime.now(timezone.utc)
+        active = list(self.col.find({"status": "active", "end_time": {"$lte": now}}))
+        for lottery in active:
+            await self.end_lottery(lottery["_id"])
+
+    @check_lotteries.before_loop
+    async def before_check(self):
+        await self.bot.wait_until_ready()
+
+    def _build_embed(self, lottery: dict, ended: bool = False, winner: discord.User = None):
+        token = lottery["token"]
+        prize = lottery["prize"]
+        ticket_price = lottery["ticket_price"]
+        tickets_sold = lottery["tickets_sold"]
+        prize_pool = lottery["prize_pool"]
+        total_prize = prize + prize_pool
+        end_time = lottery["end_time"]
+
+        if ended:
+            embed = discord.Embed(
+                title=f"🎟️ {token} Lottery Ended",
+                description=(
+                    f"**Total Prize**: {total_prize:.4f} {token}\n"
+                    f"**Tickets Sold**: {tickets_sold}\n"
+                    f"**Prize Pool**: {prize_pool:.4f} {token}\n"
+                    f"**Winner**: {winner.mention if winner else 'No winner'}"
+                ),
+                color=discord.Color.red(),
+                timestamp=end_time
+            )
+        else:
+            remaining = end_time - datetime.now(timezone.utc)
+            if remaining.total_seconds() < 0:
+                remaining = timedelta()
+
+            embed = discord.Embed(
+                title=f"🎟️ {token} Lottery",
+                description=(
+                    f"**Prize**: {prize:.4f} {token}\n"
+                    f"**Ticket Price**: {ticket_price:.4f} {token}\n"
+                    f"**Tickets Sold**: {tickets_sold}\n"
+                    f"**Prize Pool**: {prize_pool:.4f} {token}\n"
+                    f"**Total Prize**: {total_prize:.4f} {token}\n"
+                    f"**Ends**: <t:{int(end_time.timestamp())}:R>"
+                ),
+                color=discord.Color.green(),
+                timestamp=end_time
+            )
+            embed.add_field(name="Time Remaining", value=format_duration(remaining), inline=False)
+
+        return embed
+
+    @commands.hybrid_group(name="lottery", description="Lottery system commands")
+    async def lottery(self, ctx: commands.Context):
+        if ctx.invoked_subcommand is None:
+            await ctx.send("Use `/lottery create`, `/lottery list`, `/lottery info`, or `/lottery cancel`")
+
+    @lottery.command(name="create", description="Create a new lottery (Admin only)")
+    @commands.has_permissions(administrator=True)
+    @app_commands.describe(
+        channel="Channel to host the lottery",
+        token="Token symbol for tickets and prize",
+        prize="Total prize amount (deducted from your balance)",
+        ticket_price="Price per ticket",
+        duration="Duration (e.g. 1h 30m 15s, max 2h)"
+    )
+    async def lottery_create(self, ctx: commands.Context, channel: discord.TextChannel, token: str, prize: float, ticket_price: float, duration: str):
+        token = token.upper()
+        dur = parse_duration(duration)
+        if not dur or dur.total_seconds() <= 0:
+            await ctx.send("Invalid duration format. Use: 1h 30m 15s", ephemeral=True)
+            return
+        if dur > timedelta(hours=2):
+            await ctx.send("Maximum duration is 2 hours.", ephemeral=True)
+            return
+
+        token_info = next((t for t in getattr(self.bot, "tokens", []) if t["symbol"].upper() == token), None)
+        if not token_info:
+            await ctx.send(f"Token `{token}` not supported. Use `/supported` to see available tokens.", ephemeral=True)
+            return
+
+        user_id = str(ctx.author.id)
+        loop = __import__("asyncio").get_event_loop()
+        admin_wallet = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one({"user_id": user_id}))
+        if not admin_wallet:
+            await ctx.send("You need a registered wallet.", ephemeral=True)
+            return
+
+        admin_balance = admin_wallet.get("balances", {}).get(token, 0)
+        if admin_balance < prize:
+            await ctx.send(f"Insufficient balance. You have {admin_balance:.4f} {token}, need {prize:.4f}.", ephemeral=True)
+            return
+
+        now = datetime.now(timezone.utc)
+        end_time = now + dur
+
+        lottery_doc = {
+            "admin_id": user_id,
+            "channel_id": channel.id,
+            "token": token,
+            "prize": prize,
+            "ticket_price": ticket_price,
+            "end_time": end_time,
+            "tickets_sold": 0,
+            "participants": {},
+            "prize_pool": 0.0,
+            "status": "active",
+            "message_id": None,
+            "created_at": now
+        }
+
+        result = await loop.run_in_executor(None, lambda: self.col.insert_one(lottery_doc))
+        lottery_id = str(result.inserted_id)
+
+        embed = self._build_embed(lottery_doc)
+        view = LotteryButtonView(self.bot, lottery_id)
+        message = await channel.send(embed=embed, view=view)
+
+        await loop.run_in_executor(None, lambda: self.col.update_one({"_id": result.inserted_id}, {"$set": {"message_id": message.id}}))
+
+        await ctx.send(f"Lottery created in {channel.mention} with ID `{lottery_id}`", ephemeral=True)
+
+    @lottery.command(name="list", description="List active lotteries")
+    async def lottery_list(self, ctx: commands.Context):
+        loop = __import__("asyncio").get_event_loop()
+        active = await loop.run_in_executor(None, lambda: list(self.col.find({"status": "active"}).sort("end_time", 1)))
+
+        if not active:
+            await ctx.send("No active lotteries.", ephemeral=True)
+            return
+
+        embed = discord.Embed(title="Active Lotteries", color=discord.Color.green())
+        for lot in active:
+            end_ts = int(lot["end_time"].timestamp())
+            embed.add_field(
+                name=f"{lot['token']} — {lot['prize']:.2f} prize",
+                value=f"ID: `{lot['_id']}`\nEnds: <t:{end_ts}:R>\nTickets: {lot['tickets_sold']}",
+                inline=True
+            )
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @lottery.command(name="info", description="View lottery details")
+    @app_commands.describe(lottery_id="Lottery ID")
+    async def lottery_info(self, ctx: commands.Context, lottery_id: str):
+        loop = __import__("asyncio").get_event_loop()
+        lottery = await loop.run_in_executor(None, lambda: self.col.find_one({"_id": lottery_id}))
+        if not lottery:
+            await ctx.send("Lottery not found.", ephemeral=True)
+            return
+
+        embed = self._build_embed(lottery)
+        embed.add_field(name="ID", value=f"`{lottery['_id']}`", inline=False)
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @lottery.command(name="cancel", description="Cancel an active lottery (Admin/Creator only)")
+    @app_commands.describe(lottery_id="Lottery ID to cancel")
+    async def lottery_cancel(self, ctx: commands.Context, lottery_id: str):
+        loop = __import__("asyncio").get_event_loop()
+        lottery = await loop.run_in_executor(None, lambda: self.col.find_one({"_id": lottery_id}))
+        if not lottery or lottery["status"] != "active":
+            await ctx.send("Lottery not found or already ended.", ephemeral=True)
+            return
+
+        if str(ctx.author.id) != lottery["admin_id"] and not ctx.author.guild_permissions.administrator:
+            await ctx.send("Only the creator or an admin can cancel this lottery.", ephemeral=True)
+            return
+
+        # Refund prize to admin
+        token = lottery["token"]
+        await loop.run_in_executor(None, lambda: self.bot.wallets_collection.update_one(
+            {"user_id": lottery["admin_id"]},
+            {"$inc": {f"balances.{token}": lottery["prize"]}}
+        ))
+
+        # Refund prize pool to participants
+        for uid, tickets in lottery["participants"].items():
+            refund = tickets * lottery["ticket_price"] * 0.50
+            if refund > 0:
+                await loop.run_in_executor(None, lambda: self.bot.wallets_collection.update_one(
+                    {"user_id": uid},
+                    {"$inc": {f"balances.{token}": refund}}
+                ))
+
+        await loop.run_in_executor(None, lambda: self.col.update_one({"_id": lottery_id}, {"$set": {"status": "cancelled"}}))
+
+        channel = self.bot.get_channel(lottery["channel_id"])
+        if channel and lottery.get("message_id"):
+            try:
+                msg = await channel.fetch_message(lottery["message_id"])
+                await msg.edit(embed=self._build_embed(lottery, ended=True), view=None)
+            except:
+                pass
+
+        await ctx.send(f"Lottery `{lottery_id}` cancelled. Prizes refunded.", ephemeral=True)
+
+    async def handle_ticket_purchase(self, interaction: discord.Interaction, user: discord.User, num_tickets: int, lottery_id: str):
+        loop = __import__("asyncio").get_event_loop()
+        lottery = await loop.run_in_executor(None, lambda: self.col.find_one({"_id": lottery_id}))
+
+        if not lottery:
+            return False, "Lottery not found."
+        if lottery["status"] != "active":
+            return False, "This lottery has already ended."
+        if datetime.now(timezone.utc) >= lottery["end_time"]:
+            return False, "This lottery has ended."
+
+        token = lottery["token"]
+        ticket_price = lottery["ticket_price"]
+        total_cost = ticket_price * num_tickets
+        user_id = str(user.id)
+
+        user_wallet = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one({"user_id": user_id}))
+        if not user_wallet:
+            return False, "You don't have a registered wallet."
+
+        user_balance = user_wallet.get("balances", {}).get(token, 0)
+        if user_balance < total_cost:
+            return False, f"Insufficient balance. Need {total_cost:.4f} {token}, you have {user_balance:.4f}."
+
+        # Deduct from user
+        await loop.run_in_executor(None, lambda: self.bot.wallets_collection.update_one(
+            {"user_id": user_id},
+            {"$inc": {f"balances.{token}": -total_cost}}
+        ))
+
+        # 50% to prize pool, 45% to admin, 5% to main wallet
+        prize_pool_add = total_cost * 0.50
+        admin_cut = total_cost * 0.45
+        main_cut = total_cost * 0.05
+
+        await loop.run_in_executor(None, lambda: self.bot.wallets_collection.update_one(
+            {"user_id": lottery["admin_id"]},
+            {"$inc": {f"balances.{token}": admin_cut}}
+        ))
+
+        main_wallet_id = getattr(self.bot, "main_wallet_id", None)
+        if main_wallet_id:
+            await loop.run_in_executor(None, lambda: self.bot.wallets_collection.update_one(
+                {"user_id": main_wallet_id},
+                {"$inc": {f"balances.{token}": main_cut}}
+            ))
+
+        # Update lottery
+        await loop.run_in_executor(None, lambda: self.col.update_one(
+            {"_id": lottery_id},
+            {
+                "$inc": {"prize_pool": prize_pool_add, "tickets_sold": num_tickets},
+                "$set": {f"participants.{user_id}": lottery["participants"].get(user_id, 0) + num_tickets}
+            }
+        ))
+
+        # Update message embed
+        updated = await loop.run_in_executor(None, lambda: self.col.find_one({"_id": lottery_id}))
+        channel = self.bot.get_channel(lottery["channel_id"])
+        if channel and updated.get("message_id"):
+            try:
+                msg = await channel.fetch_message(updated["message_id"])
+                await msg.edit(embed=self._build_embed(updated))
+            except Exception as e:
+                logger.error(f"Failed to update lottery message: {e}")
+
+        return True, f"Purchased {num_tickets} ticket(s) for {total_cost:.4f} {token}."
+
+    async def end_lottery(self, lottery_id: str):
+        loop = __import__("asyncio").get_event_loop()
+        lottery = await loop.run_in_executor(None, lambda: self.col.find_one({"_id": lottery_id}))
+        if not lottery or lottery["status"] != "active":
+            return
+
+        await loop.run_in_executor(None, lambda: self.col.update_one({"_id": lottery_id}, {"$set": {"status": "ended"}}))
+
+        channel = self.bot.get_channel(lottery["channel_id"])
+        participants = lottery.get("participants", {})
+
+        if participants:
+            # Weighted random: more tickets = more chances
+            pool = []
+            for uid, count in participants.items():
+                pool.extend([uid] * count)
+            winner_id = random.choice(pool)
+            winner = self.bot.get_user(int(winner_id))
+
+            total_prize = lottery["prize"] + lottery["prize_pool"]
+            token = lottery["token"]
+
+            await loop.run_in_executor(None, lambda: self.bot.wallets_collection.update_one(
+                {"user_id": winner_id},
+                {"$inc": {f"balances.{token}": total_prize}}
+            ))
+
+            if channel:
+                embed = self._build_embed(lottery, ended=True, winner=winner)
+                try:
+                    if lottery.get("message_id"):
+                        msg = await channel.fetch_message(lottery["message_id"])
+                        await msg.edit(embed=embed, view=None)
+                    await channel.send(f"🎉 {winner.mention} won **{total_prize:.4f} {token}** in the lottery!")
+                except Exception as e:
+                    logger.error(f"Lottery end error: {e}")
+        else:
+            if channel:
+                try:
+                    embed = self._build_embed(lottery, ended=True)
+                    if lottery.get("message_id"):
+                        msg = await channel.fetch_message(lottery["message_id"])
+                        await msg.edit(embed=embed, view=None)
+                    await channel.send("No participants. Lottery ended with no winner.")
+                except:
+                    pass
+
+        # Refund remaining prize to admin if no winner
+        if not participants:
+            await loop.run_in_executor(None, lambda: self.bot.wallets_collection.update_one(
+                {"user_id": lottery["admin_id"]},
+                {"$inc": {f"balances.{token}": lottery["prize"]}}
+            ))
+
+
+async def setup(bot):
+    await bot.add_cog(LotterySystem(bot))

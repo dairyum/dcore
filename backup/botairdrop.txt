@@ -1,0 +1,126 @@
+import asyncio
+import os
+import logging
+from dotenv import load_dotenv
+import pyntelope
+
+# Configuración de Logging
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger("botairdrop")
+
+# Cargar .env explícitamente desde la raíz
+base_dir = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(base_dir, ".env"))
+
+# Configuración WAX
+WAX_ACCOUNT = "tempestgame1"
+WAX_PRIVATE_KEY = os.getenv("WAX_PRIVATE_KEY")
+TOKEN_SYMBOL = "SHIT"
+TOKEN_CONTRACT = "meta33matrix"  # Contrato del token DTEM
+PRECISION = 6
+AMOUNT = 1.0
+MEMO = "Join Us: https://discord.gg/ChillNet"
+GREYMASS_RPC = "https://wax.greymass.com"
+
+# Lista de wallets
+WALLETS = [
+    "qltwaxxthumb", "waxdididada3", "wxpjevuzwo35", "owlgamesbank", "qhausdkseho1",
+    "esdqk.waa", "xgzsmrpeyc23", "az2qi.waa", "waxcacoldcdc", "x3yqk.waa",
+    "swap.taco", "korbitwaxact", "j.4am.waa", "guilds.oig", "waxwinluck22",
+    "ccomtranswax", "l.hbk.wam", ".enai.wam", "lktnw.c.wam", "alohaeosprod",
+    "okxcoldwaaac", "asmqy.wam", "hitbtcwaxout", "waxswedenorg", "zbwaxforsend",
+    "bybitwaxonly", "tx4qk.wam", "uh4qk.wam", "sh4qk.wam", "5qpqm.wam",
+    "labs.wax", "p4sp4sp4sp4s", "ux4qk.wam", "eosio.ramfee", "atomicassets",
+    "wveau.wam", "egtpy.waa", "csaak.waa", "bitfinexwax1", "tconw.c.wam",
+    "alcordexmain", "th4qk.wam", "st4qk.wam", "warsaken", "slmgamesbank",
+    "oracle.wax", "4qgqi.waa", "pixilminirpg", ".4.waa", "selqk.waa",
+    "mbishop22222", "cryptocomuae", "eysak.wam", "m1jbwxj5j1z4", "avral.alcor",
+    "e4goo.c.wam", "nexus45nexus", "coinex2w2hot", "zbwaxreserve"
+]
+
+async def send_wax_transfer(to_account, amount, symbol, memo):
+    """Realiza una transferencia de tokens en WAX usando pyntelope"""
+    if not WAX_PRIVATE_KEY:
+        logger.error("❌ WAX_PRIVATE_KEY no cargada. Verifica el archivo .env")
+        return False
+
+    try:
+        # En pyntelope, la URL se pasa como el primer argumento posicional o 'host'
+        net = pyntelope.Net(host=GREYMASS_RPC)
+        
+        # Formatear cantidad con precisión
+        quantity = f"{amount:.{PRECISION}f} {symbol}"
+        
+        # Estructura de datos para transferencia de tokens estándar
+        data = [
+            pyntelope.Data(name="from", value=pyntelope.types.Name(WAX_ACCOUNT)),
+            pyntelope.Data(name="to", value=pyntelope.types.Name(to_account)),
+            pyntelope.Data(name="quantity", value=pyntelope.types.Asset(quantity)),
+            pyntelope.Data(name="memo", value=pyntelope.types.String(memo))
+        ]
+        
+        auth = pyntelope.Authorization(actor=WAX_ACCOUNT, permission="active")
+        
+        action = pyntelope.Action(
+            account=TOKEN_CONTRACT,
+            name="transfer",
+            data=data,
+            authorization=[auth]
+        )
+        
+        # Build transaction
+        raw_tx = pyntelope.Transaction(actions=[action])
+        
+        # Link, Sign and Send
+        loop = asyncio.get_event_loop()
+        
+        # Linked
+        linked_tx = await loop.run_in_executor(None, lambda: raw_tx.link(net=net))
+        
+        # Signed
+        signed_tx = await loop.run_in_executor(None, lambda: linked_tx.sign(key=WAX_PRIVATE_KEY))
+        
+        # Send
+        result = await loop.run_in_executor(None, lambda: signed_tx.send())
+        
+        if result and 'transaction_id' in result:
+            logger.info(f"✅ Éxito: {to_account} | TX: {result['transaction_id']}")
+            return True
+        else:
+            logger.error(f"⚠️ Fallo en {to_account}: {result}")
+            return False
+            
+    except Exception as e:
+        logger.error(f"❌ Error en {to_account}: {e}")
+        return False
+
+async def main():
+    if not WAX_PRIVATE_KEY:
+        logger.error("CRITICAL: WAX_PRIVATE_KEY is missing in .env!")
+        return
+
+    logger.info(f"🚀 Iniciando Airdrop Masivo de {TOKEN_SYMBOL}...")
+    logger.info(f"🌐 Usando RPC: {GREYMASS_RPC}")
+    logger.info(f"📊 Total de wallets: {len(WALLETS)}")
+    
+    success_count = 0
+    fail_count = 0
+    
+    for wallet in WALLETS:
+        res = await send_wax_transfer(wallet, AMOUNT, TOKEN_SYMBOL, MEMO)
+        if res:
+            success_count += 1
+        else:
+            fail_count += 1
+        
+        # Delay de seguridad para evitar saturación
+        await asyncio.sleep(1.2)
+
+    logger.info("==========================================")
+    logger.info(f"🏁 Airdrop Finalizado.")
+    logger.info(f"✅ Exitosos: {success_count}")
+    logger.info(f"❌ Fallidos: {fail_count}")
+    logger.info("==========================================")
+
+if __name__ == "__main__":
+    asyncio.run(main())

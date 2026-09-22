@@ -1,0 +1,350 @@
+import discord
+from discord.ext import commands
+from discord import app_commands
+import time
+import re
+import asyncio
+from datetime import datetime, timezone, timedelta
+import logging
+from collections import defaultdict
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("automod")
+
+class AutoMod(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.config_coll = bot.db.get_collection('automod_config') if hasattr(bot, 'db') else None
+        self.log_coll = bot.db.get_collection('automod_logs') if hasattr(bot, 'db') else None
+        
+        # In-memory tracking
+        self.message_counts = defaultdict(list)  # {user_id: [timestamps]}
+        self.join_times = []  # [timestamps]
+        self.muted_users = set()
+        
+        # Defaults
+        self.defaults = {
+            'spam_threshold': 5,      # messages
+            'spam_window': 5,         # seconds
+            'word_filter': [],
+            'anti_raid_threshold': 10, # joins
+            'anti_raid_window': 30,    # seconds
+            'anti_raid_enabled': True,
+            'spam_enabled': True,
+            'word_filter_enabled': True,
+            'log_channel': None,
+            'exempt_roles': [],
+            'bypass_users': []
+        }
+
+    async def get_config(self, guild_id):
+        if self.config_coll is None:
+            return self.defaults.copy()
+        config = self.config_coll.find_one({'guild_id': str(guild_id)})
+        if not config:
+            config = {'guild_id': str(guild_id)}
+            config.update(self.defaults)
+            self.config_coll.update_one(
+                {'guild_id': str(guild_id)},
+                {'$set': config},
+                upsert=True
+            )
+        else:
+            for key, val in self.defaults.items():
+                if key not in config:
+                    config[key] = val
+        return config
+
+    async def save_config(self, guild_id, updates):
+        if self.config_coll:
+            self.config_coll.update_one(
+                {'guild_id': str(guild_id)},
+                {'$set': updates},
+                upsert=True
+            )
+
+    async def log_action(self, guild_id, action, user, reason, channel=None):
+        if self.log_coll is None:
+            return
+        
+        log_doc = {
+            'guild_id': str(guild_id),
+            'action': action,
+            'user_id': str(user.id) if user else None,
+            'user_name': str(user) if user else 'Unknown',
+            'reason': reason,
+            'channel': str(channel.id) if channel else None,
+            'timestamp': datetime.now(timezone.utc).isoformat()
+        }
+        self.log_coll.insert_one(log_doc)
+        
+        # Also send to log channel if configured
+        config = await self.get_config(guild_id)
+        log_channel_id = config.get('log_channel')
+        if log_channel_id:
+            log_chan = self.bot.get_channel(int(log_channel_id))
+            if log_chan:
+                embed = discord.Embed(
+                    title=f"🛡️ AutoMod: {action}",
+                    description=f"**User:** {user.mention if user else 'Unknown'}\n**Reason:** {reason}",
+                    color=discord.Color.red(),
+                    timestamp=datetime.now(timezone.utc)
+                )
+                embed.set_footer(text=f"User ID: {user.id if user else 'N/A'}")
+                try:
+                    await log_chan.send(embed=embed)
+                except:
+                    pass
+
+    def is_exempt(self, member):
+        """Check if user is exempt from automod."""
+        if not member:
+            return False
+        for role in member.roles:
+            if role.permissions.administrator:
+                return True
+        return False
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        if message.author.bot or not message.guild:
+            return
+        
+        if self.is_exempt(message.author):
+            return
+        
+        config = await self.get_config(message.guild.id)
+        guild_id = message.guild.id
+
+        # === SPAM DETECTION ===
+        if config.get('spam_enabled'):
+            user_id = str(message.author.id)
+            now = time.time()
+            window = config.get('spam_window', 5)
+            threshold = config.get('spam_threshold', 5)
+            
+            self.message_counts[user_id].append(now)
+            # Clean old entries
+            self.message_counts[user_id] = [
+                t for t in self.message_counts[user_id] if now - t < window
+            ]
+            
+            if len(self.message_counts[user_id]) >= threshold:
+                self.message_counts[user_id] = []
+                
+                if user_id not in self.muted_users:
+                    self.muted_users.add(user_id)
+                    await self.log_action(guild_id, "Spam Detected", message.author, 
+                                         f"Sent {threshold} messages in {window}s")
+                    
+                    try:
+                        await message.delete()
+                        warn_msg = await message.channel.send(
+                            f"⚠️ {message.author.mention} slow down! You've been flagged for spam."
+                        )
+                        await asyncio.sleep(5)
+                        await warn_msg.delete()
+                    except:
+                        pass
+                    
+                    # Auto-remove mute after 5 minutes
+                    async def unmute():
+                        await asyncio.sleep(300)
+                        self.muted_users.discard(user_id)
+                    self.bot.loop.create_task(unmute())
+
+        # === WORD FILTER ===
+        if config.get('word_filter_enabled'):
+            banned_words = config.get('word_filter', [])
+            if banned_words:
+                content = message.content.lower()
+                for word in banned_words:
+                    if re.search(r'\b' + re.escape(word.lower()) + r'\b', content):
+                        try:
+                            await message.delete()
+                            await self.log_action(guild_id, "Word Filter", message.author,
+                                                 f"Used banned word: `{word}`", message.channel)
+                            warn = await message.channel.send(
+                                f"⚠️ {message.author.mention} that word is not allowed here."
+                            )
+                            await asyncio.sleep(3)
+                            await warn.delete()
+                        except:
+                            pass
+                        break
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member):
+        if not member.guild or member.bot:
+            return
+        
+        config = await self.get_config(member.guild.id)
+        if not config.get('anti_raid_enabled'):
+            return
+        
+        now = time.time()
+        window = config.get('anti_raid_window', 30)
+        threshold = config.get('anti_raid_threshold', 10)
+        
+        self.join_times.append(now)
+        self.join_times = [t for t in self.join_times if now - t < window]
+        
+        if len(self.join_times) >= threshold:
+            self.join_times = []
+            await self.log_action(member.guild.id, "Anti-Raid Triggered", member,
+                                 f"{threshold}+ joins in {window}s")
+            
+            # Lock all channels
+            for channel in member.guild.text_channels:
+                try:
+                    await channel.set_permissions(member.guild.default_role, send_messages=False)
+                except:
+                    pass
+            
+            # Notify admins
+            admin_channel = None
+            for ch in member.guild.text_channels:
+                if ch.permissions_for(member.guild.me).send_messages:
+                    admin_channel = ch
+                    break
+            
+            if admin_channel:
+                embed = discord.Embed(
+                    title="🚨 RAID DETECTED",
+                    description=(
+                        f"**{threshold}+ members joined in {window} seconds!**\n\n"
+                        f"All text channels have been locked.\n"
+                        f"Use `/automod unlock` to restore access."
+                    ),
+                    color=discord.Color.red()
+                )
+                try:
+                    await admin_channel.send(embed=embed)
+                except:
+                    pass
+
+    # ====== COMMANDS ======
+
+    @commands.hybrid_group(name="automod", description="🛡️ AutoMod configuration")
+    @app_commands.checks.has_permissions(administrator=True)
+    async def automod_group(self, ctx):
+        if ctx.invoked_subcommand is None:
+            config = await self.get_config(ctx.guild.id)
+            embed = discord.Embed(
+                title="🛡️ AutoMod Configuration",
+                color=discord.Color.blue(),
+                timestamp=datetime.now(timezone.utc)
+            )
+            embed.add_field(
+                name="🚫 Spam Filter",
+                value=f"{'✅ Enabled' if config['spam_enabled'] else '❌ Disabled'}\n"
+                      f"Threshold: `{config['spam_threshold']}` msgs in `{config['spam_window']}`s",
+                inline=True
+            )
+            embed.add_field(
+                name="🔤 Word Filter",
+                value=f"{'✅ Enabled' if config['word_filter_enabled'] else '❌ Disabled'}\n"
+                      f"Banned words: `{len(config['word_filter'])}`",
+                inline=True
+            )
+            embed.add_field(
+                name="🚨 Anti-Raid",
+                value=f"{'✅ Enabled' if config['anti_raid_enabled'] else '❌ Disabled'}\n"
+                      f"Threshold: `{config['anti_raid_threshold']}` joins in `{config['anti_raid_window']}`s",
+                inline=True
+            )
+            log_ch = config.get('log_channel')
+            log_text = f"<#{log_ch}>" if log_ch else "Not set"
+            embed.add_field(name="📋 Log Channel", value=log_text, inline=False)
+            
+            await ctx.send(embed=embed, ephemeral=True)
+
+    @automod_group.command(name="spam", description="Configure spam detection")
+    @app_commands.describe(enabled="Enable or disable spam detection")
+    @app_commands.checks.has_permissions(administrator=True)
+    async def spam_config(self, ctx: commands.Context, enabled: bool, threshold: int = 5, window: int = 5):
+        await self.save_config(ctx.guild.id, {
+            'spam_enabled': enabled,
+            'spam_threshold': threshold,
+            'spam_window': window
+        })
+        status = "enabled" if enabled else "disabled"
+        await ctx.send(f"✅ Spam filter {status}. Threshold: {threshold} msgs in {window}s", ephemeral=True)
+
+    @automod_group.command(name="wordfilter", description="Manage banned words")
+    @app_commands.describe(action="add, remove, list, or clear")
+    @app_commands.checks.has_permissions(administrator=True)
+    async def wordfilter(self, ctx: commands.Context, action: str, word: str = None):
+        config = await self.get_config(ctx.guild.id)
+        banned = config.get('word_filter', [])
+        
+        if action == 'add' and word:
+            if word.lower() not in [w.lower() for w in banned]:
+                banned.append(word.lower())
+                await self.save_config(ctx.guild.id, {'word_filter': banned})
+                await ctx.send(f"✅ Added `{word}` to word filter.", ephemeral=True)
+            else:
+                await ctx.send(f"❌ `{word}` is already in the filter.", ephemeral=True)
+        
+        elif action == 'remove' and word:
+            banned = [w for w in banned if w.lower() != word.lower()]
+            await self.save_config(ctx.guild.id, {'word_filter': banned})
+            await ctx.send(f"✅ Removed `{word}` from word filter.", ephemeral=True)
+        
+        elif action == 'list':
+            if banned:
+                words = ", ".join(f"`{w}`" for w in banned[:20])
+                await ctx.send(f"📋 Banned words ({len(banned)}): {words}", ephemeral=True)
+            else:
+                await ctx.send("✅ No banned words configured.", ephemeral=True)
+        
+        elif action == 'clear':
+            await self.save_config(ctx.guild.id, {'word_filter': []})
+            await ctx.send("✅ Word filter cleared.", ephemeral=True)
+        
+        elif action == 'toggle':
+            enabled = not config.get('word_filter_enabled', True)
+            await self.save_config(ctx.guild.id, {'word_filter_enabled': enabled})
+            status = "enabled" if enabled else "disabled"
+            await ctx.send(f"✅ Word filter {status}.", ephemeral=True)
+        
+        else:
+            await ctx.send("Usage: `/automod wordfilter <add|remove|list|clear|toggle> [word]`", ephemeral=True)
+
+    @automod_group.command(name="antiraid", description="Configure anti-raid protection")
+    @app_commands.describe(enabled="Enable or disable anti-raid")
+    @app_commands.checks.has_permissions(administrator=True)
+    async def antiraid(self, ctx: commands.Context, enabled: bool, threshold: int = 10, window: int = 30):
+        await self.save_config(ctx.guild.id, {
+            'anti_raid_enabled': enabled,
+            'anti_raid_threshold': threshold,
+            'anti_raid_window': window
+        })
+        status = "enabled" if enabled else "disabled"
+        await ctx.send(f"✅ Anti-raid {status}. Threshold: {threshold} joins in {window}s", ephemeral=True)
+
+    @automod_group.command(name="logchannel", description="Set the AutoMod log channel")
+    @app_commands.describe(channel="Channel for AutoMod logs")
+    @app_commands.checks.has_permissions(administrator=True)
+    async def logchannel(self, ctx: commands.Context, channel: discord.TextChannel):
+        await self.save_config(ctx.guild.id, {'log_channel': str(channel.id)})
+        await ctx.send(f"✅ AutoMod logs will be sent to {channel.mention}", ephemeral=True)
+
+    @automod_group.command(name="unlock", description="Unlock all channels after anti-raid lockdown")
+    @app_commands.checks.has_permissions(administrator=True)
+    async def unlock(self, ctx: commands.Context):
+        unlocked = 0
+        for channel in ctx.guild.text_channels:
+            try:
+                await channel.set_permissions(ctx.guild.default_role, send_messages=None)
+                unlocked += 1
+            except:
+                pass
+        
+        self.join_times = []
+        await ctx.send(f"✅ Unlocked {unlocked} channels. Server is back to normal.", ephemeral=True)
+        await self.log_action(ctx.guild.id, "Server Unlocked", ctx.author, f"Unlocked {unlocked} channels")
+
+
+async def setup(bot):
+    await bot.add_cog(AutoMod(bot))
