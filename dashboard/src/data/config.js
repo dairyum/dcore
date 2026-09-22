@@ -1,5 +1,5 @@
 export const DISCORD_INVITE = "https://discord.com/oauth2/authorize?client_id=1131700243071783013&permissions=582339613158470&integration_type=0&scope=bot"
-export const SUPPORT_SERVER = "https://discord.gg/Bkwm3vAzXB"
+export const SUPPORT_SERVER = "https://discord.gg/Hw7rZEQt8y"
 export const TOPGG_URL = "https://top.gg/bot/1131700243071783013"
 export const TELEGRAM_BOT_URL = "https://t.me/DCORE_bot"
 

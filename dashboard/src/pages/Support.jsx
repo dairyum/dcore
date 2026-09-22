@@ -1,9 +1,9 @@
 import { DISCORD_INVITE, SUPPORT_SERVER, TOPGG_URL } from '../data/config'
 
-const supportChannels = [
-  { icon: 'fab fa-discord', title: 'Discord Server', desc: 'Join our community for live support, bug reports and feature requests.', link: SUPPORT_SERVER, label: 'Join Server', color: 'var(--cyan)' },
-  { icon: 'fas fa-ticket', title: 'Support Tickets', desc: 'Use /ticket create in any server with DCORE to open a private support channel.', link: null, label: '/ticket create', color: 'var(--magenta)' },
-  { icon: 'fas fa-arrow-up', title: 'Top.gg Page', desc: 'View the bot page, leave a review and vote for token rewards.', link: TOPGG_URL, label: 'View on Top.gg', color: 'var(--gold)' },
+const supportSteps = [
+  { icon: 'fas fa-door-open', title: 'Join the Discord', desc: 'Enter the official DCORE community and use the support channels to reach the team.' },
+  { icon: 'fas fa-receipt', title: 'Bring the details', desc: 'For wallet or transaction issues, include the token, network, amount and transaction hash.' },
+  { icon: 'fas fa-ticket', title: 'Open a private ticket', desc: 'Use /ticket create in a server with DCORE when your request needs account-specific help.' },
 ]
 
 const faqs = [
@@ -18,26 +18,51 @@ const faqs = [
 export default function Support() {
   return (
     <>
-      <div className="page-hero">
+      <div className="page-hero support-page-hero">
         <h1 className="page-title">SUPPORT</h1>
         <p className="page-subtitle">
-          Get help with DCORE Bot (DTEMPEST Ecosystem). Open a ticket, join our community, or browse the FAQ below.
+          The official Discord is the fastest place to get help with DCORE, wallets, mining, and your community setup.
         </p>
       </div>
 
-      <div className="stats-row" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))' }}>
-        {supportChannels.map((ch, i) => (
-          <div className="panel" key={i} style={{ textAlign: 'center', padding: 28 }}>
-            <div style={{ fontSize: 28, color: ch.color, marginBottom: 12 }}><i className={ch.icon}></i></div>
-            <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 700, color: 'var(--text-primary)', letterSpacing: 1, marginBottom: 8 }}>{ch.title}</div>
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6, marginBottom: 16 }}>{ch.desc}</div>
-            {ch.link
-              ? <a href={ch.link} target="_blank" rel="noopener" className="btn-secondary" style={{ fontSize: 13, padding: '8px 18px' }}><i className={ch.icon}></i> {ch.label}</a>
-              : <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, padding: '6px 14px', background: 'var(--bg-input)', border: '1px solid var(--border-dim)', borderRadius: 6, color: ch.color }}>{ch.label}</span>
-            }
+      <section className="support-discord-hub" aria-labelledby="discord-support-title">
+        <div className="support-discord-mark" aria-hidden="true"><i className="fab fa-discord"></i></div>
+        <div className="support-discord-copy">
+          <p className="support-kicker">Official community</p>
+          <h2 id="discord-support-title">Get support where DCORE lives.</h2>
+          <p>Join the official Discord server for community help, bug reports, updates, and guidance from people who use DCORE every day.</p>
+          <div className="support-discord-actions">
+            <a href={SUPPORT_SERVER} target="_blank" rel="noopener" className="btn-primary">
+              <i className="fab fa-discord"></i> Join the Discord server
+            </a>
+            <a href={DISCORD_INVITE} target="_blank" rel="noopener" className="btn-secondary">
+              <i className="fas fa-plus"></i> Add DCORE to a server
+            </a>
           </div>
-        ))}
-      </div>
+        </div>
+        <div className="support-discord-status">
+          <i className="fas fa-circle"></i>
+          Official support channel
+        </div>
+      </section>
+
+      <section className="support-guide" aria-labelledby="support-guide-title">
+        <div className="section-header">
+          <div className="section-icon"><i className="fas fa-compass"></i></div>
+          <div className="section-title" id="support-guide-title">HOW TO GET HELP</div>
+          <div className="section-desc">A QUICKER PATH TO A USEFUL ANSWER</div>
+        </div>
+        <div className="support-steps">
+          {supportSteps.map((step, index) => (
+            <article className="support-step" key={step.title}>
+              <span className="support-step-number">0{index + 1}</span>
+              <i className={step.icon} aria-hidden="true"></i>
+              <h3>{step.title}</h3>
+              <p>{step.desc}</p>
+            </article>
+          ))}
+        </div>
+      </section>
 
       <section style={{ marginTop: 32 }}>
         <div className="section-header">
@@ -45,23 +70,22 @@ export default function Support() {
           <div className="section-title">FAQ</div>
           <div className="section-desc">COMMON QUESTIONS</div>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="support-faq-list">
           {faqs.map((f, i) => (
-            <div className="panel" key={i} style={{ marginBottom: 0 }}>
-              <div style={{ fontFamily: 'var(--font-display)', fontSize: 14, fontWeight: 700, color: 'var(--cyan)', letterSpacing: 1, marginBottom: 8 }}>{f.q}</div>
-              <div style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.6 }}>{f.a}</div>
-            </div>
+            <details className="support-faq" key={i}>
+              <summary>{f.q}<i className="fas fa-plus" aria-hidden="true"></i></summary>
+              <p>{f.a}</p>
+            </details>
           ))}
         </div>
       </section>
 
-      <section style={{ textAlign: 'center', padding: '40px 20px', marginTop: 32 }}>
-        <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 800, background: 'linear-gradient(90deg, var(--cyan), var(--magenta))', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent', letterSpacing: 2, marginBottom: 16 }}>STILL NEED HELP?</h2>
-        <p style={{ color: 'var(--text-secondary)', fontSize: 16, marginBottom: 28, maxWidth: 500, margin: '0 auto 28px' }}>Join our Discord community for real-time support from the team and other users.</p>
-        <div className="hero-actions">
-          <a href={SUPPORT_SERVER} target="_blank" rel="noopener" className="btn-primary"><i className="fab fa-discord"></i> Join Support Server</a>
-          <a href={DISCORD_INVITE} target="_blank" rel="noopener" className="btn-secondary"><i className="fab fa-discord"></i> Add Bot to Server</a>
+      <section className="support-vote-callout">
+        <div>
+          <h2>Want to support the project?</h2>
+          <p>A vote or review on Top.gg helps more communities discover DCORE.</p>
         </div>
+        <a href={TOPGG_URL} target="_blank" rel="noopener" className="btn-secondary"><i className="fas fa-arrow-up"></i> Visit DCORE on Top.gg</a>
       </section>
     </>
   )

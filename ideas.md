@@ -1,154 +1,182 @@
-# DTEMPEST — 100+ Ideas Frescas
+# Ideas Nuevas para DTEMPEST
 
-Pasada completamente nueva, ángulos distintos a la anterior. A propósito son
-líneas cortas — es una lista para reaccionar, no una especificación. Se
-omite todo lo que ya está construido (tickets, marketplace de NFTs, welcome,
-birthday, panel de changelog en el admin, paquete de dev-tools).
+Una lista nueva, pensada como productos completos y no como comandos aislados.
+Las prioridades favorecen primero confianza, claridad y retencion de comunidad.
 
-## 💰 Economía y Billetera
-1. `/allowance` — el admin configura un pago automático recurrente a un usuario o rol
-2. `/vault` — un sub-balance de ahorros excluido de tips/retiros hasta que se desbloquee
-3. `/invoice` — solicitud formal de pago con fecha límite y líneas de detalle
-4. ~~`/convert` — calculadora rápida token-a-token, sin el peso de gráfico/embed~~ ✅ Hecho — implementado como `/exchange` (token↔token y token↔moneda real: USD, EUR, monedas locales)
-5. `/taxreport` — exportación anual de transacciones para contabilidad
-6. `/loan` — préstamos entre usuarios con fecha límite, interés opcional y garantía retenida
-7. `/subscription` — niveles de pago recurrente estilo creador de contenido entre usuarios
-8. `/budget` — límite de gasto diario/semanal personal con alertas
-9. `/savings_goal` — seguimiento de progreso hacia una meta de ahorro personal
-10. `/portfolio_alert` — notifica cuando el valor total de tus holdings cruza un umbral
-11. `/paylink` — genera un link de pago de un clic, compartible fuera de Discord
-12. `/split_bill` — "yo pagué X, repártanlo entre N" — todos los demás ahora te deben
-13. `/escrow` — retención tipo tercero neutral para una operación OTC entre dos usuarios
-14. `/interest` — interés opcional sobre balance inactivo, pagado desde un pool dedicado
-15. `/recurring_tip` — programa un tip para que se repita semanal/mensualmente
+## Prioridad Alta: Confianza y Seguridad
 
-## 🎲 Juegos y Apuestas
-16. `/rps @user <cantidad>` — piedra-papel-tijera con apuesta
-17. `/higherlower <cantidad>` — juego de adivinar carta mayor/menor
-18. `/lottery` — lotería con pool de todo el servidor, sorteo semanal programado
-19. `/blackjack <cantidad>` — contra la casa, necesita diseño real de ventaja de casa
-20. `/roulette <cantidad>` — contra la casa
-21. `/wheel` — ruleta giratoria con premios configurables por el admin
-22. `/race @user1 @user2...` — carrera multijugador simple con apuestas paralelas
-23. `/fish` — minijuego de pesca idle, pequeño goteo pasivo de tokens con el tiempo
-24. `/trivia_duel @user` — trivia cara a cara en vez de los drops abiertos de todo el servidor
-25. `/scratch <cantidad>` — compra estilo rasca-y-gana de premio instantáneo
+1. **Centro de seguridad personal**
+   Una pagina y comando que muestren el estado de la cuenta: direcciones de retiro, sesiones vinculadas, limites y alertas pendientes.
 
-## ⛏️ Extensiones de Minería
-26. `/mine_lottery` — sorteo bonus ocasional entre los mineros activos del día
-27. `/mine_insurance` — paga una pequeña cuota para proteger tu racha si faltas un día
-28. `/mine_equipment` — equipo con durabilidad que puede romperse y necesita reparación (sumidero de tokens)
-29. `/mine_expedition` — una sesión de minería más larga, de mayor riesgo/recompensa
-30. `/mine_pet` — una mascota que sube de nivel contigo y da un bonus pasivo
+2. **Modo de retiro seguro**
+   El usuario activa una espera configurable para retiros nuevos. Durante ese periodo recibe una alerta por Discord y Telegram antes de que el retiro pueda ejecutarse.
 
-## 🖼️ NFTs
-31. `/nft auction <asset_id> <duración>` — subasta cronometrada al mejor postor, vs. venta a precio fijo
-32. `/nft bundle` — lista varios NFTs juntos como una sola compra
-33. `/nft rent <asset_id> <duración>` — presta temporalmente los beneficios de un NFT sin venderlo
-34. `/nft burn <asset_id>` — quémalo por una pequeña recompensa en tokens, sumidero deflacionario
-35. `/nft showcase` — fija tu NFT favorito en tu tarjeta de `/rank`
-36. `/nft craft` — combina varios NFTs para crear uno nuevo
-37. `/nft wishlist <colección>` — recibe notificación en el momento que algo de ahí se liste
-38. `/nft offer <asset_id> <cantidad> <token>` — propone un precio menor en vez de quitar y re-listar para negociar
-39. `/nft leaderboard` — top de holders por cantidad, o top de colecciones por valor floor total
-40. `/nft history <asset_id>` — precios de ventas pasadas de un asset
+3. **Recibos verificables de movimientos**
+   Cada deposito, tip, swap y retiro obtiene una pagina publica con hash interno, estado, hora, red y referencias blockchain cuando existan.
 
-## 📈 Niveles y Social
-41. `/clan` / `/guild` — equipos de todo el servidor con su propio leaderboard
-42. `/title` — títulos personalizados desbloqueables junto a tu nombre, ligados a logros
-43. `/mentor` — empareja a nuevos miembros con veteranos, y da seguimiento a la relación
-44. `/kudos` — reconocimiento entre usuarios liviano y no financiero, distinto de `/vouch`
-45. `/streak_freeze` — gasta tokens para proteger una racha de minería/chat de romperse
-46. `/nickname_shop` — compra un color/efecto de nombre personalizado temporal
-47. `/battlepass` — pase de temporada con recompensas por niveles, carriles gratis + premium
-48. `/hall_of_fame` — muestra mensual auto-publicada de los mejores miembros de la comunidad
-49. `/profile [@user]` — una tarjeta consolidada: nivel, tier de reputación, cantidad de NFTs, patrimonio neto
-50. `/networth [@user]` — balance de tokens + valor de NFTs combinados en un número de "cuánto vales"
-51. `/richest` — leaderboard de riqueza usando el cálculo de `/networth`, distinto de los de minería/nivel
+4. **Detector de red equivocada antes de enviar**
+   La interfaz compara token, red y formato de direccion antes de permitir el retiro, con una explicacion corta del riesgo detectado.
 
-## 🎫 Tickets y Soporte
-52. ~~Calificación CSAT (1-5 estrellas) al cerrar un ticket~~ ✅ Hecho — encuesta por DM con botones de 1-5 estrellas al cerrar, `/ticket satisfaction` para ver el promedio
-53. ~~Alerta de SLA — avisa al staff si un ticket queda sin responder tras cierto tiempo~~ ✅ Hecho — `/ticket sla <minutos>`, tarea en segundo plano que hace ping al staff
-54. ~~Archivo buscable de transcripciones de tickets cerrados anteriores~~ ✅ Hecho — `/ticket search <texto o número>` busca en las transcripciones guardadas
-55. `/faq` — búsqueda en FAQ potenciada por IA, sugerida antes de que alguien abra un ticket
+5. **Alertas de actividad inusual**
+   Avisos cuando una cuenta cambia de plataforma vinculada, usa una direccion nueva o realiza operaciones fuera de su patron normal.
 
-## 🤖 IA
-56. `/ask <pregunta>` — preguntas y respuestas de una sola vez, sin memoria de conversación (más ligero que `/chat`)
-57. `/explaintx <hash>` — la IA explica una transacción blockchain en lenguaje simple
-58. `/portfolio_advice` — comentario de IA sobre tus holdings (claramente etiquetado, no es asesoría financiera)
-59. ~~`/caption <imagen>` — la IA describe una imagen subida~~ ✅ Hecho — `/caption` (OpenRouter + gpt-4o-mini, visión), con pregunta opcional sobre la imagen
-60. `/transcribe` — transcribe un mensaje de voz a texto
-61. `/sentiment <token>` — resumen de IA de noticias/sentimiento reciente
-62. `/story` — juego colaborativo de construir una historia con IA en un canal, una línea por turno
-63. Menú contextual de mensaje "Explica esto" — la IA explica un mensaje confuso a pedido
-64. `/summarize [#canal] [cantidad]` — la IA resume los últimos N mensajes de un canal
-65. `/translate <texto> [idioma]` — traducción rápida puntual, también como acción de menú contextual
+6. **Panel de reservas para administracion**
+   Vista privada para contrastar balances internos, hot wallets, fondos bloqueados y pasivos por token.
 
-## 🛠️ Administración / Configuración del Servidor
-66. `/automod` — filtro configurable de spam/links/abuso de mayúsculas
-67. `/auditlog setup` — canal de log centralizado para entradas/salidas/baneos/cambios de rol
-68. `/backup_config` — exporta/importa toda la configuración del bot del servidor como un archivo
-69. `/verify_gate` — requiere un captcha/reacción antes de que el servidor sea visible
-70. ~~`/rolemenu` — roles auto-asignables vía botones o menú desplegable~~ ✅ Hecho — `/rolemenu` en el bot (create/addrole/removerole/post/list/delete) y también gestionable desde Server Settings en el dashboard
-71. `/schedule_message` — el admin programa un mensaje para publicarse después
-72. `/eventcalendar` — lista de eventos del servidor con botones de RSVP
-73. `/autorole set <rol>` — auto-asigna un rol a todo el que se una (por defecto, no ganado)
-74. `/remindme <tiempo> <texto>` — recordatorio personal programado, envía DM cuando llega la hora
-75. `/poll <pregunta> <opción1> <opción2>...` — encuesta rápida por reacción/botón con resultados en vivo
-76. `/announce <canal> <mensaje>` — publicador de anuncios en embed formateado, con rol de ping opcional
-77. `/giveaway template save/load` — configuraciones de giveaway reutilizables en vez de escribir todo de nuevo
+7. **Historial de cambios administrativos**
+   Toda modificacion de tokens, precios, configuracion, airdrops o webhooks registra quien la hizo, cuando y que cambio.
 
-## 📊 Dashboard / Web
-78. ~~Página pública de changelog en el sitio (lee la misma colección que `/changelog`)~~ ✅ Hecho — `/changelog` en el sitio (enlazado en el footer), lee la misma colección Mongo que el comando y el panel admin
-79. Gráfico en vivo de tesorería/flujo de tokens para admins
-80. Widget de leaderboard público embebible para sitios externos
-81. Página pública de estadísticas por servidor, opcional (cantidad de miembros, actividad)
-82. Centro de notificaciones dentro del dashboard, no solo DMs de Discord
-83. Múltiples roles de admin en el dashboard con permisos granulares, no solo un dueño
-84. Botones de exportar CSV en cada tabla de admin (tokens, airdrops, transacciones)
-85. Indicador en vivo de "quién está en el dashboard ahora mismo" para admins
+8. **Lista de destinatarios frecuentes**
+   Una libreta de direcciones privada con etiquetas, red, fecha de ultimo uso y confirmacion adicional al editarla.
 
-## 🔒 Seguridad y Anti-fraude
-86. ~~`/report_scam` — cola de reportes de estafas enviados por usuarios para que los admins revisen~~ ✅ Hecho — `/report_scam` en Discord (con revisión del dueño del bot antes de publicarse) + página pública `/scammers` en el sitio
-87. Alerta de anomalía ante patrones inusuales de retiros grandes
-88. `/freeze_account` — congelamiento de emergencia por el admin para una cuenta comprometida
-89. Lista blanca de direcciones de retiro — el admin pre-aprueba direcciones externas específicas
-90. Confirmación de retiro en dos pasos vía un código de un solo uso enviado por DM
+## Experiencia de Usuario
 
-## 🔔 Notificaciones
-91. Preferencia de confirmación de depósito por usuario (DM vs. canal vs. silencioso)
-92. Resumen de menciones perdidas para cuando estuviste ausente
-93. `/subscribe_updates` — rol opcional que recibe ping solo para entradas importantes del changelog
+9. **Inicio guiado por objetivos**
+   En lugar de una lista de comandos, los nuevos usuarios eligen lo que quieren hacer: recibir tokens, minar, explorar NFTs o configurar un servidor.
 
-## 🌐 Multiplataforma (Telegram / Twitch / Reddit)
-94. `/link_status` — un solo comando muestra cada plataforma vinculada de un vistazo
-95. Integración de canjes de puntos de canal de Twitch → recompensa en tokens
-96. Soporte de consultas inline de Telegram (`@bot consulta` en cualquier chat, no solo el del bot)
-97. Tips por comando en comentarios de Reddit, correctamente reflejados al mismo balance
-98. Leaderboard unificado multiplataforma (Discord + Telegram + Twitch combinados)
+10. ~~**Linea de tiempo personal**~~ ✅ Implementada como `/timeline [days]`
+    Un feed visual de actividad que agrupa movimientos de billetera y recompensas por dia, con paginacion privada para el usuario.
 
-## 📈 Analítica y Reportes
-99. `/mystats` — analítica de uso personal (comandos usados, funciones favoritas)
-100. Dashboard de salud económica para admins (tasa de inflación, velocidad de los tokens)
-101. Resumen semanal de actividad del servidor auto-publicado en embed
-102. Análisis de cohortes de retención en el panel de admin
+11. **Buscador universal**
+    Un cuadro unico para encontrar comandos, tokens, transacciones, usuarios, NFTs y paginas del dashboard.
 
-## 🎉 Diversión / Interacción / Temporada
-103. Eventos festivos (skins de Halloween/Navidad y drops bonus) reutilizando la infraestructura de airdrop
-104. ~~`/meme` — busca o genera un meme random de cripto~~ ✅ Hecho — `/meme [topic]`, genera con el mismo pipeline de Pollinations que `/imagine` (modelo flux, gratis)
-105. `/fortune` — mensaje diario estilo galleta de la fortuna
-106. `/caption_contest` — publica una imagen, los usuarios envían captions, la comunidad vota
-107. `/wouldyourather` — juego rápido de interacción basado en reacciones
+12. **Explicaciones dentro del flujo**
+    Mensajes breves en el momento exacto en que un usuario necesita saber que es un memo, una confirmacion o una tarifa de red.
 
-## 🔧 Extras de Dev-tools (nuevos, sin solaparse con el paquete existente)
-108. `/calc` — calculadora básica
-109. `/baseconvert` — convertidor binario/hexadecimal/decimal
-110. `/lorem` — generador de lorem ipsum
-111. `/screenshot <url>` — renderiza una captura de una página web
-112. `/steam <perfil>` — búsqueda de perfil de Steam
+13. **Modo compacto para comunidades activas**
+    Embeds mas cortos, menos ruido visual y botones de accion rapida para canales con mucho movimiento.
 
-## 🏛️ Gobernanza y Comunidad
-113. `/suggest` — buzón de sugerencias con upvote/downvote, el admin puede marcar "implementado"
-114. `/proposal` — encuesta comunitaria liviana específicamente para decisiones de rumbo del bot
-115. `/changelog_subscribe` — rol que recibe ping automáticamente cuando cae una nueva entrada de changelog
-116. `/community_fund` — pool de donaciones compartido, gastado vía votos enlazados de `/suggest`
+14. **Perfil de identidad DCORE**
+    Una tarjeta compartible que combine avatar, logros, redes vinculadas, nivel, coleccion favorita y especialidad dentro de la comunidad.
+
+15. **Marcadores de comandos**
+    Cada usuario puede fijar sus acciones favoritas y abrirlas desde un menu rapido.
+
+16. **Bandeja de novedades**
+    Un centro de notificaciones dentro del dashboard para cambios de precio, recompensas, anuncios y actividad de cuenta.
+
+## Comunidad que se Mueve Sola
+
+17. **Misiones de comunidad semanales**
+    Objetivos compartidos como completar cierta cantidad de minas, ayudar a nuevos usuarios o participar en un evento. La recompensa se desbloquea para todos.
+
+18. **Tablon de solicitudes**
+    Los miembros publican pequeñas necesidades: buscar un NFT, organizar un torneo, encontrar una comunidad o pedir ayuda tecnica. Otros pueden tomar la solicitud.
+
+19. **Programa de embajadores**
+    Roles y recompensas para miembros que invitan comunidades, resuelven dudas o crean guias utiles.
+
+20. **Sesiones de onboarding en vivo**
+    Un evento recurrente con recordatorio, lista de asistentes y una guia interactiva para explicar el bot a nuevos usuarios.
+
+21. **Mapa de comunidades DCORE**
+    Un directorio opcional de servidores que usan el bot, filtrable por idioma, tipo de comunidad y funciones activadas.
+
+22. **Capsulas de conocimiento**
+    Publicaciones cortas creadas por la comunidad: seguridad, redes, comandos y buenas practicas. Los usuarios pueden guardarlas y calificarlas.
+
+23. **Reconocimiento de ayuda real**
+    Al cerrar un ticket o resolver una pregunta, el usuario puede dar una insignia de agradecimiento sin valor financiero.
+
+24. **Sala de eventos temporales**
+    Un canal que se crea para eventos y se archiva con resultados, ganadores y galeria al terminar.
+
+## Economia con Mas Decisiones
+
+25. **Misiones de liquidez virtual**
+    Retos educativos que simulan decisiones de liquidez y riesgo sin mover fondos reales, con recompensas internas.
+
+26. **Mercado de servicios entre miembros**
+    Un espacio moderado para ofrecer arte, diseno, moderacion o desarrollo, con hitos y confirmacion de entrega.
+
+27. **Colecciones de logros canjeables**
+    Logros por actividad positiva que se convierten en marcos, temas, insignias o ventajas cosmeticas no transferibles.
+
+28. **Temporadas con economia propia**
+    Cada temporada introduce un recurso temporal ganado por participar; al finalizar se transforma en reputacion o cosmeticos, no en saldo retirable.
+
+29. **Bolsillo de donaciones transparentes**
+    Un fondo visible con metas concretas para concursos, artistas o mantenimiento, incluyendo cada aporte y cada gasto aprobado.
+
+30. **Cofres cooperativos**
+    Grupos de usuarios completan tareas no financieras y abren un cofre con recompensas distribuidas de forma transparente.
+
+31. **Coleccionables de actividad**
+    Tarjetas no transferibles que registren momentos de la comunidad: primer evento, racha anual, ayuda destacada o lanzamiento de una funcion.
+
+32. **Pagos por hitos**
+    Para servicios internos, una solicitud divide el pago en etapas y libera cada etapa solo cuando ambas partes la confirman.
+
+## Mineria Convertida en Aventura
+
+33. **Mapa de expediciones**
+    Los mineros eligen una ruta semanal con decisiones, recursos limitados y recompensas asociadas a constancia, no solo a pulsar un boton.
+
+34. **Incidentes de red cooperativos**
+    Eventos breves donde la comunidad debe completar acciones coordinadas para estabilizar una red ficticia y conseguir un bonus colectivo.
+
+35. **Bitacora del minero**
+    Un diario visual con bloques especiales, mejores rachas, tokens descubiertos y estadisticas comparadas contra la semana anterior.
+
+36. **Contratos de exploracion**
+    Retos que se adaptan al nivel: visitar el explorer, aprender una red, completar una accion segura y responder una pregunta corta.
+
+37. **Especializaciones de minero**
+    El jugador elige una rama visual: explorador, analista, constructor o guardian. Cada una desbloquea objetivos y cosmeticos distintos.
+
+38. **Radio de mina**
+    Un resumen automatico con los descubrimientos y logros destacados de los mineros de la semana.
+
+## Dashboard y Automatizacion
+
+39. **Constructor de flujos para administradores**
+    Reglas del tipo: cuando un usuario llega a cierto nivel, publicar una bienvenida; cuando empieza un evento, activar un rol temporal.
+
+40. **Plantillas de comunidades**
+    Perfiles de configuracion para gaming, creadores, NFTs, estudio o soporte. Cada plantilla activa los modulos y canales recomendados.
+
+41. **Pagina de estado del ecosistema**
+    Estado publico de bots, APIs, redes, precios y tareas de mantenimiento, con historial de incidentes.
+
+42. **Resumen semanal editable**
+    El dashboard propone una publicacion con actividad, nuevos miembros, logros y eventos; un admin la ajusta antes de enviarla.
+
+43. **Centro de automatizaciones personales**
+    Usuarios configuran avisos sencillos: recordatorio de racha, llegada de una recompensa, cambio de precio o NFT listado.
+
+44. **Comparador de redes visual**
+    Una herramienta clara para comparar comisiones, velocidad, confirmaciones y formato de direccion antes de depositar o retirar.
+
+45. **Vista de salud de la comunidad**
+    No solo numero de miembros: participacion recurrente, tiempo de respuesta en tickets, nuevos usuarios activos y retencion semanal.
+
+46. **Modo de exhibicion para streamers**
+    Una escena publica y segura con leaderboard, eventos y actividad reciente, sin balances privados ni datos sensibles.
+
+## Ideas para Diferenciarse
+
+47. **Pasaporte multired**
+    Una experiencia de aprendizaje en la que el usuario obtiene sellos por comprender y usar cada red de forma segura.
+
+48. **Museo de la comunidad**
+    Archivo vivo de grandes momentos, eventos, memes, arte y contribuciones de usuarios, curado por moderadores.
+
+49. **Laboratorio de simulacion**
+    Un entorno sin fondos reales para aprender swaps, tarifas, confirmaciones y riesgos de red antes de usar las funciones reales.
+
+50. **Traductor de jerga cripto al contexto DCORE**
+    Al seleccionar terminos como gas, slippage, memo o seed, el usuario recibe una explicacion corta conectada con las acciones del bot.
+
+51. **Reto de seguridad mensual**
+    Mini escenarios interactivos para detectar phishing, redes incorrectas o direcciones sospechosas. Completarlo desbloquea una insignia.
+
+52. **Historias de contribucion**
+    Una publicacion mensual que muestra, con permiso de los usuarios, como alguien ayudo a la comunidad o construyo algo util con DCORE.
+
+## Orden Sugerido de Ejecucion
+
+1. Centro de seguridad personal, recibos verificables e historial administrativo.
+2. Inicio guiado, linea de tiempo personal y buscador universal.
+3. Misiones de comunidad, programa de embajadores y sesiones de onboarding.
+4. Mapa de expediciones, bitacora del minero y contratos de exploracion.
+5. Pagina de estado, plantillas de comunidades y resumen semanal editable.
