@@ -131,7 +131,7 @@ class ListServers(commands.Cog):
         await loop.run_in_executor(None, lambda: self.db.delete_one({"id": guild.id}))
         logger.info(f"[Core] Left {guild.name} ({guild.id}). Network updated.")
 
-    @commands.hybrid_command(
+    @commands.command(
         name="servers",
         description="🌐 View the DTEMPEST global server network."
     )

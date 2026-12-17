@@ -163,7 +163,7 @@ class TokenSales(commands.Cog):
     async def before_check_sales(self):
         await self.bot.wait_until_ready()
 
-    @commands.hybrid_command(name="sales", description="Check the latest DTEM sales on Alcor")
+    @commands.command(name="sales", description="Check the latest DTEM sales on Alcor")
     async def sales(self, ctx: commands.Context):
         """Manual command to show the last sale."""
         await ctx.defer()

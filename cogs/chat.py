@@ -1,3 +1,4 @@
+from tools.ratelimit import owner_cooldown
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -179,7 +180,7 @@ class Chat(commands.Cog):
     )
     @app_commands.describe(prompt="Your message or question to the AI")
     @commands.guild_only()
-    @commands.cooldown(1, CHAT_COOLDOWN_SECONDS, commands.BucketType.user)
+    @owner_cooldown(1, CHAT_COOLDOWN_SECONDS, commands.BucketType.user)
     async def chat(self, ctx: commands.Context, *, prompt: str):
         uid = str(ctx.author.id)
 

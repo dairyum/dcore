@@ -1,3 +1,4 @@
+from tools.ratelimit import owner_cooldown
 # cogs/imagine.py - DTEMPEST Bot | AI Image Generation with Pollinations.ai
 import discord
 from discord.ext import commands
@@ -264,7 +265,7 @@ class Imagine(commands.Cog):
         return ""
 
     @commands.hybrid_command(name="imagine", description="Generate images with AI")
-    @commands.cooldown(1, IMAGINE_COOLDOWN_SECONDS, commands.BucketType.user)
+    @owner_cooldown(1, IMAGINE_COOLDOWN_SECONDS, commands.BucketType.user)
     async def imagine(self, ctx: commands.Context, *, full_prompt: str = None):
         if not full_prompt:
             ctx.command.reset_cooldown(ctx)

@@ -10,6 +10,9 @@ import re
 from collections import defaultdict
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from cogs.mine import create_onchain_tx
+from tools.help_branding import emoji, prepare_emojis
+from tools.tiprain_ui import (setup_embed, rain_embed, drop_embed, reminder_embed,
+    summary_embed, send_rain_card, RainActionsView, RainConfirmView, close_rain_status)
 
 # Logging setup
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -47,12 +50,24 @@ class TipRain(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.requests = getattr(bot, 'tiprain_requests_collection', None)
+        self._emoji_task = None
         if self.requests is not None:
             self.poll_web_requests.start()
 
-    def cog_unload(self):
+    async def cog_load(self):
+        if self.bot.is_ready():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._emoji_task is None or self._emoji_task.done():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    async def cog_unload(self):
         if self.requests is not None:
             self.poll_web_requests.cancel()
+        if self._emoji_task is not None and not self._emoji_task.done():
+            self._emoji_task.cancel()
 
     @property
     def tokens(self):
@@ -86,8 +101,8 @@ class TipRain(commands.Cog):
         ]
         answers = []
 
-        for question in questions:
-            await ctx.send(question, ephemeral=True)
+        for step, question in enumerate(questions, 1):
+            await ctx.send(embed=setup_embed(self.bot, step, question), ephemeral=True)
             try:
                 response = await self.bot.wait_for(
                     'message',
@@ -174,41 +189,40 @@ class TipRain(commands.Cog):
             )
             return
 
-        # Confirmation embed
-        embed = discord.Embed(
-            title="🌩️ Confirm Tempest Token Rain",
-            description="Please review the rain details:",
-            color=discord.Color.from_rgb(88, 101, 242),
-            timestamp=datetime.now(timezone.utc)
-        )
-        embed.add_field(name="📍 Channel", value=channel.mention, inline=True)
-        embed.add_field(name="💰 Token", value=token, inline=True)
-        embed.add_field(name="⏳ Duration", value=f"{duration} minutes", inline=True)
-        embed.add_field(name="🎁 Min/Max Prize", value=f"{self.format_quantity(min_amount, token)} / {self.format_quantity(max_amount, token)}", inline=True)
-        embed.add_field(name="💸 Total Amount", value=self.format_quantity(total_amount, token), inline=True)
-        embed.add_field(name="⏲️ Drop Interval", value=f"{drop_interval} seconds", inline=True)
-        embed.set_footer(text="Confirm within 30 seconds | Tempest Bot")
+        # Review the same parameters with the branded event card.
+        embed = rain_embed(self.bot, token_info, ctx.author, channel, duration,
+                           min_amount, max_amount, total_amount, drop_interval, confirm=True)
 
-        confirm_button = discord.ui.Button(label="Confirm", style=discord.ButtonStyle.success, emoji="✅")
+        confirm_button = discord.ui.Button(label="Start rain", style=discord.ButtonStyle.success, emoji=emoji(self.bot, "rain"))
         cancel_button = discord.ui.Button(label="Cancel", style=discord.ButtonStyle.danger, emoji="❌")
-        view = discord.ui.View(timeout=30)
+        view = RainConfirmView()
         view.add_item(confirm_button)
         view.add_item(cancel_button)
 
-        confirmation_message = await ctx.send(embed=embed, view=view, ephemeral=True)
+        confirmation_message = await send_rain_card(ctx, embed, view=view, ephemeral=True,
+            artwork=dict(host=ctx.author.display_name, token=token_info, amount=total_amount,
+                         duration=duration, interval=drop_interval, confirm=True))
 
         async def confirm_callback(interaction):
             if interaction.user != ctx.author:
                 await interaction.response.send_message("Not your rain!", ephemeral=True)
                 return
-            await interaction.response.edit_message(content="⏳ Starting the rain...", view=None, embed=None)
+            if view.is_finished():
+                await interaction.response.send_message("This rain setup has already been processed.", ephemeral=True)
+                return
+            view.stop()
+            await interaction.response.edit_message(content="Starting your token storm...", view=None, embed=None, attachments=[])
             await self.start_rain(ctx, channel, token, duration, min_amount, max_amount, total_amount, drop_interval)
 
         async def cancel_callback(interaction):
             if interaction.user != ctx.author:
                 await interaction.response.send_message("Not your rain!", ephemeral=True)
                 return
-            await interaction.response.edit_message(content="❌ Rain cancelled.", view=None, embed=None)
+            if view.is_finished():
+                await interaction.response.send_message("This rain setup has already been processed.", ephemeral=True)
+                return
+            view.stop()
+            await interaction.response.edit_message(content="Rain cancelled.", view=None, embed=None, attachments=[])
             await self.log_to_mongodb(
                 event='tiprain_cancelled',
                 error='User cancelled rain',
@@ -229,7 +243,7 @@ class TipRain(commands.Cog):
     # same start_rain() the live command uses. Funded from the
     # requester's OWN balance, same as /tiprain itself (not the vault).
     # ------------------------------------------------------------------
-    @tasks.loop(seconds=15)
+    @tasks.loop(seconds=30)
     async def poll_web_requests(self):
         if not self.bot.is_ready():
             return
@@ -354,35 +368,13 @@ class TipRain(commands.Cog):
             channel_id=channel.id
         )
 
-        # Random Tempest rain phrases
-        rain_phrases = [
-            "A tempest of tokens crashes down—chat to catch the loot!",
-            "The storm rages on—grab your share before it vanishes!",
-            "Tokens rain from the heavens—keep the chat alive!",
-            "The Tempest gods shower riches—don’t miss the deluge!",
-            "Thunder roars, tokens pour—write to win big!",
-            "A flood of fortune awaits—stay active to claim it!",
-            "The skies burst with bounty—jump in the storm!",
-            "Tempest’s treasure rains supreme—chat for your prize!",
-            "Lightning strikes with every drop—get your share now!",
-            "The floodgates open—tokens are yours to seize!"
-        ]
-
-        # Announce the rain
-        embed = discord.Embed(
-            title="🌧️ Token Rain Started",
-            description=(
-                f"{random.choice(rain_phrases)}\n\n"
-                f"**Pool:** {self.format_quantity(total_amount, token)}\n"
-                f"**Drop Range:** {self.format_quantity(min_amount, token)} – {self.format_quantity(max_amount, token)}\n"
-                f"**Duration:** {duration} min · **Every:** {drop_interval}s · **Channel:** {channel.mention}"
-            ),
-            color=discord.Color.from_rgb(88, 101, 242),
-            timestamp=datetime.now(timezone.utc)
-        )
-        embed.set_footer(text="Tempest Rain")
+        embed = rain_embed(self.bot, t_info or {'symbol': token, 'precision': 8}, ctx.author,
+                           channel, duration, min_amount, max_amount, total_amount, drop_interval)
+        rain_view = RainActionsView(self.bot, timeout=duration * 60 + drop_interval + 60)
         try:
-            await channel.send(embed=embed)
+            rain_message = await send_rain_card(channel, embed, view=rain_view,
+                artwork=dict(host=ctx.author.display_name, token=t_info or {'symbol': token, 'precision': 8},
+                             amount=total_amount, duration=duration, interval=drop_interval))
         except discord.errors.Forbidden:
             await ctx.send("Cannot send messages to the specified channel. Please check bot permissions.", ephemeral=True)
             await self.log_to_mongodb(
@@ -409,6 +401,10 @@ class TipRain(commands.Cog):
         message_timestamps = defaultdict(list)  # Track message timestamps for pruning
         last_winner = None  # Track last winner for rotation
         remaining_amount = total_amount
+        distributed_amount = 0.0
+        successful_drops = 0
+        unique_winners = set()
+        failed_amount = 0.0
         reminder_interval = duration * 60 / 4  # Send reminders every 25% of duration
         last_reminder = datetime.now(timezone.utc)
 
@@ -485,19 +481,21 @@ class TipRain(commands.Cog):
                                 )
                             except Exception:
                                 drop_tx = None
-                            drop_msg = (
-                                f"⚡ **{winner.mention}** snagged `{self.format_quantity(amount, token)}` in the storm! (Monthly Pass Bonus: 20% Extra, Messages: {message_counts[winner_id]}) 🌩️"
-                                if has_pass else
-                                f"💧 **{winner.mention}** caught `{self.format_quantity(amount, token)}` from the rain! (Messages: {message_counts[winner_id]}) Keep it pouring! 🌧️"
-                            )
-                            if drop_tx:
-                                drop_msg += f"\n🔗 [Explorer](https://bot.dtempest.site/explore/tx/{drop_tx})"
+                            distributed_amount += amount
+                            successful_drops += 1
+                            unique_winners.add(winner_id)
+                            drop_card = drop_embed(self.bot, winner, amount,
+                                t_info or {'symbol': token, 'precision': 8}, remaining_amount,
+                                total_amount, message_counts[winner_id], has_pass)
                             try:
-                                await channel.send(drop_msg)
+                                # Keep the winner mention outside the embed so Discord still notifies them.
+                                await channel.send(content=winner.mention, embed=drop_card,
+                                    allowed_mentions=discord.AllowedMentions(users=[winner]))
                             except discord.errors.Forbidden:
                                 await ctx.send(f"Error sending drop message for {winner.name}. Check bot permissions in {channel.mention}.", ephemeral=True)
                             last_winner = winner_id
                         else:
+                            failed_amount += amount
                             try:
                                 await channel.send(f"Error awarding `{self.format_quantity(amount, token)}` to {winner.mention}. Contact an admin!")
                             except discord.errors.Forbidden:
@@ -537,14 +535,8 @@ class TipRain(commands.Cog):
             # Send reminder if no activity and reminder interval has passed
             if not active_participants and (datetime.now(timezone.utc) - last_reminder).total_seconds() >= reminder_interval:
                 try:
-                    await channel.send(
-                        embed=discord.Embed(
-                            title="🌧️ The Rain Continues!",
-                            description=f"The storm is still raging! `{self.format_quantity(remaining_amount, token)}` remains. Chat in {channel.mention} to grab some tokens!",
-                            color=discord.Color.from_rgb(88, 101, 242),
-                            timestamp=datetime.now(timezone.utc)
-                        ).set_footer(text="Tempest Bot | Keep the chat alive!")
-                    )
+                    await channel.send(embed=reminder_embed(self.bot,
+                        t_info or {'symbol': token, 'precision': 8}, remaining_amount, channel))
                 except discord.errors.Forbidden:
                     await ctx.send(f"Error sending reminder message. Check bot permissions in {channel.mention}.", ephemeral=True)
                 last_reminder = datetime.now(timezone.utc)
@@ -559,14 +551,13 @@ class TipRain(commands.Cog):
             success = await self.update_user_balance(str(ctx.author.id), token, remaining_amount)
             if success:
                 try:
-                    await channel.send(
-                        embed=discord.Embed(
-                            title="🌥️ The Rain Has Cleared!",
-                            description=f"The storm has passed. `{self.format_quantity(remaining_amount, token)}` unclaimed returned to {ctx.author.mention}.",
-                            color=discord.Color.greyple(),
-                            timestamp=datetime.now(timezone.utc)
-                        ).set_footer(text="Tempest Bot | Until the next storm!")
-                    )
+                    final_embed = summary_embed(self.bot, t_info or {'symbol': token, 'precision': 8},
+                        ctx.author, distributed_amount, successful_drops, len(unique_winners), remaining_amount,
+                        returned=True, failed=failed_amount)
+                    await send_rain_card(channel, final_embed, view=RainActionsView(self.bot, active=False),
+                        artwork=dict(host=ctx.author.display_name, token=t_info or {'symbol': token, 'precision': 8},
+                                     amount=distributed_amount, finished=True, drops=successful_drops, winners=len(unique_winners)))
+                    await close_rain_status(rain_message, final_embed, rain_view)
                 except discord.errors.Forbidden:
                     await ctx.send(f"Error sending rain end message. Check bot permissions in {channel.mention}.", ephemeral=True)
                 await self.log_transaction(
@@ -579,14 +570,11 @@ class TipRain(commands.Cog):
                 )
             else:
                 try:
-                    await channel.send(
-                        embed=discord.Embed(
-                            title="🌥️ The Rain Has Cleared!",
-                            description=f"The storm has passed, but failed to return `{self.format_quantity(remaining_amount, token)}` to {ctx.author.mention}. Contact an admin!",
-                            color=discord.Color.red(),
-                            timestamp=datetime.now(timezone.utc)
-                        ).set_footer(text="Tempest Bot | Error during return")
-                    )
+                    final_embed = summary_embed(self.bot, t_info or {'symbol': token, 'precision': 8},
+                        ctx.author, distributed_amount, successful_drops, len(unique_winners), remaining_amount,
+                        returned=False, failed=failed_amount)
+                    await channel.send(embed=final_embed)
+                    await close_rain_status(rain_message, final_embed, rain_view)
                 except discord.errors.Forbidden:
                     await ctx.send(f"Error sending rain end error message. Check bot permissions in {channel.mention}.", ephemeral=True)
                 await self.log_to_mongodb(
@@ -601,12 +589,12 @@ class TipRain(commands.Cog):
                 )
         else:
             try:
-                await channel.send(
-                    embed=discord.Embed(
-                        description="🌥️ Rain complete! All tokens claimed.",
-                        color=discord.Color.greyple()
-                    )
-                )
+                final_embed = summary_embed(self.bot, t_info or {'symbol': token, 'precision': 8},
+                    ctx.author, distributed_amount, successful_drops, len(unique_winners), 0, failed=failed_amount)
+                await send_rain_card(channel, final_embed, view=RainActionsView(self.bot, active=False),
+                    artwork=dict(host=ctx.author.display_name, token=t_info or {'symbol': token, 'precision': 8},
+                                 amount=distributed_amount, finished=True, drops=successful_drops, winners=len(unique_winners)))
+                await close_rain_status(rain_message, final_embed, rain_view)
             except discord.errors.Forbidden:
                 await ctx.send(f"Error sending rain end message. Check bot permissions in {channel.mention}.", ephemeral=True)
             await self.log_transaction(

@@ -1,182 +1,163 @@
-# Ideas Nuevas para DTEMPEST
+# Ideas para DCORE / DTEMPEST — Banco 3 (100 ideas nuevas)
 
-Una lista nueva, pensada como productos completos y no como comandos aislados.
-Las prioridades favorecen primero confianza, claridad y retencion de comunidad.
+Set totalmente nuevo: no repite ninguna idea del Banco 1 (130) ni del Banco 2 (100).
+Cada idea lleva un comando sugerido y esfuerzo: **[S]** horas, **[M]** días, **[L]** semanas.
 
-## Prioridad Alta: Confianza y Seguridad
+> Regla de juego: todo lo que implique azar usa **fichas o puntos no retirables**,
+> nunca saldo real de tokens, para no convertir el bot en un casino.
 
-1. **Centro de seguridad personal**
-   Una pagina y comando que muestren el estado de la cuenta: direcciones de retiro, sesiones vinculadas, limites y alertas pendientes.
+---
 
-2. **Modo de retiro seguro**
-   El usuario activa una espera configurable para retiros nuevos. Durante ese periodo recibe una alerta por Discord y Telegram antes de que el retiro pueda ejecutarse.
+## 1. Mercado y órdenes
 
-3. **Recibos verificables de movimientos**
-   Cada deposito, tip, swap y retiro obtiene una pagina publica con hash interno, estado, hora, red y referencias blockchain cuando existan.
+1. **Copy-trading entre usuarios** — sigue a un "trader" y replica sus swaps en tu cartera (simulada). **[M]**
+2. **Órdenes limitadas** — `/order buy WAX 100 @ 0.045` que se ejecuta sola al alcanzar el precio. **[L]**
+3. **DCA programado** — `/dca WAX 10 daily`: compra automática desde tu saldo según un calendario. **[M]**
+4. **Rebalanceo de cartera** — define tus % objetivo y el bot avisa (o ejecuta) cuando te desvías. **[M]**
+5. **Escáner de arbitraje** — detecta diferencias de precio de un token entre los DEX de WAX en vivo. **[L]**
+6. **Guardián de slippage** — bloquea un swap si el impacto en el precio supera tu límite configurado. **[S]**
+7. **Analítica de pools** — TVL, volumen y APR de los pools de un par/colección en la ficha del token. **[M]**
+8. **Calculadora de pérdida impermanente** — estima la IL de una posición antes de entrar en un pool. **[M]**
+9. **Vigilante de ballenas** — sigue direcciones concretas y avisa de movimientos por encima de un umbral. **[M]**
+10. **Vigilante de direcciones** — registra cualquier wallet (no solo la tuya) y avisa de su actividad. **[M]**
 
-4. **Detector de red equivocada antes de enviar**
-   La interfaz compara token, red y formato de direccion antes de permitir el retiro, con una explicacion corta del riesgo detectado.
+## 2. Identidad, reputación y confianza
 
-5. **Alertas de actividad inusual**
-   Avisos cuando una cuenta cambia de plataforma vinculada, usa una direccion nueva o realiza operaciones fuera de su patron normal.
+11. **Identidad unificada** — enlaza Discord, Telegram, Farcaster y WAX en un perfil público único. **[M]**
+12. **Verificación por niveles** — insignias básico → social → on-chain con criterios públicos. **[M]**
+13. **Grafo social de propinas** — visualiza quién apoya a quién y descubre micro-comunidades. **[M]**
+14. **Avales de habilidades** — los miembros respaldan competencias de otros ("diseño", "solidity"). **[S]**
+15. **Reputación de vendedores** — puntuación pública tras cada intercambio P2P completado. **[M]**
+16. **Prueba de humanidad ligera** — desafíos que suben el nivel de confianza de una cuenta. **[M]**
+17. **Historial público verificable** — página con hitos y sanciones de un usuario, comprobable on-chain. **[L]**
 
-6. **Panel de reservas para administracion**
-   Vista privada para contrastar balances internos, hot wallets, fondos bloqueados y pasivos por token.
+## 3. Gobernanza ligera
 
-7. **Historial de cambios administrativos**
-   Toda modificacion de tokens, precios, configuracion, airdrops o webhooks registra quien la hizo, cuando y que cambio.
+18. **Propuestas de la comunidad** — `/proposal` con quórum, plazo y snapshot de saldos. **[L]**
+19. **Voto delegado** — cede tu voto a un representante por temas concretos. **[M]**
+20. **Presupuesto participativo** — la comunidad reparte la tesorería por tramos votados. **[L]**
+21. **Elección de consejo** — candidaturas y votación periódica de moderadores. **[M]**
+22. **Constitución versionada** — reglas del servidor con historial y enmiendas votadas. **[M]**
+23. **Subvenciones** — programa de grants con formulario, revisión y desembolso por hitos. **[M]**
 
-8. **Lista de destinatarios frecuentes**
-   Una libreta de direcciones privada con etiquetas, red, fecha de ultimo uso y confirmacion adicional al editarla.
+## 4. Creatividad y contenido generado
 
-## Experiencia de Usuario
+24. **Generador de avatares temáticos** — crea un avatar a partir de tu foto y la paleta del servidor. **[M]**
+25. **Concurso de memes** — plantilla semanal, envíos en un canal, votación y premio. **[S]**
+26. **Arte generativo por evento** — pieza única (imagen) para conmemorar hitos del servidor. **[M]**
+27. **Cuento colaborativo** — cada miembro añade una frase y el bot publica el relato final. **[S]**
+28. **Cómic del chat** — convierte los highlights de la semana en una tira cómica. **[M]**
+29. **Generador de banners y carteles** — póster listo para eventos del servidor. **[S]**
+30. **Mascota evolutiva** — la mascota del servidor cambia según la actividad y se personaliza con puntos. **[M]**
+31. **Packs de wallpapers** — collage imprimible con los avatares de los miembros. **[S]**
 
-9. **Inicio guiado por objetivos**
-   En lugar de una lista de comandos, los nuevos usuarios eligen lo que quieren hacer: recibir tokens, minar, explorar NFTs o configurar un servidor.
+## 5. Aprendizaje y retos
 
-10. ~~**Linea de tiempo personal**~~ ✅ Implementada como `/timeline [days]`
-    Un feed visual de actividad que agrupa movimientos de billetera y recompensas por dia, con paginacion privada para el usuario.
+32. **Reto de código con juez** — enviar una solución y ejecutarla en un entorno aislado con casos de prueba. **[L]**
+33. **CTF de seguridad** — retos de ciberseguridad por niveles para aprender jugando. **[L]**
+34. **Duelo de probabilidad** — problemas de estadística y riesgo con puntos. **[M]**
+35. **Intercambio de idiomas** — empareja nativos con aprendices y propone retos de conversación. **[M]**
+36. **Debate formal** — formato con rúbrica, turnos y puntuación del público. **[M]**
+37. **Acertijo diario** — enigma con pistas escalonadas y racha. **[S]**
+38. **Liga de trading simulado** — competición por temporadas con cartera ficticia y precios reales. **[M]**
 
-11. **Buscador universal**
-    Un cuadro unico para encontrar comandos, tokens, transacciones, usuarios, NFTs y paginas del dashboard.
+## 6. Dinámica social
 
-12. **Explicaciones dentro del flujo**
-    Mensajes breves en el momento exacto en que un usuario necesita saber que es un memo, una confirmacion o una tarifa de red.
+39. **Mapa del servidor** — "barrios" temáticos con canales y guía propia de cada zona. **[M]**
+40. **Banco de tiempo** — intercambia horas de ayuda (clases, diseño, moderación) entre miembros. **[M]**
+41. **Tablón de trueques de habilidades** — "sé X, busco Y" con contactos y valoraciones. **[S]**
+42. **Turnos de voluntariado** — calendario de moderación y eventos con inscripción. **[M]**
+43. **Revisión entre pares** — feedback estructurado de proyectos de la comunidad. **[M]**
+44. **AMA con cola de preguntas** — recoge y ordena preguntas y ayuda a moderar el directo. **[M]**
+45. **Horas de oficina de expertos** — agenda sesiones 1:1 con especialistas del servidor. **[S]**
+46. **Padrinos de evento** — un veterano acompaña a los nuevos en su primer evento. **[S]**
 
-13. **Modo compacto para comunidades activas**
-    Embeds mas cortos, menos ruido visual y botones de accion rapida para canales con mucho movimiento.
+## 7. Comunicación y experiencia
 
-14. **Perfil de identidad DCORE**
-    Una tarjeta compartible que combine avatar, logros, redes vinculadas, nivel, coleccion favorita y especialidad dentro de la comunidad.
+47. **Modo digest** — resumen diario o semanal de lo importante, a elección del usuario. **[M]**
+48. **Gestor de voz temporales** — crea, renombra y limita salas al entrar en un canal "hub". **[M]**
+49. **Soundboard** — panel de sonidos cortos en canales de voz, con permisos por rol. **[M]**
+50. **Auto-organización de canales** — sugiere crear o fusionar canales según el uso real. **[M]**
+51. **Diccionario de snippets** — respuestas guardadas y reutilizables con `/snippet`. **[S]**
+52. **Estadísticas de emojis y stickers** — qué usa más el servidor y cuáles conviene añadir. **[S]**
+53. **Detector de preguntas frecuentes** — propone una respuesta guardada cuando aparece una pregunta repetida. **[M]**
 
-15. **Marcadores de comandos**
-    Cada usuario puede fijar sus acciones favoritas y abrirlas desde un menu rapido.
+## 8. Alertas de infraestructura y mercado
 
-16. **Bandeja de novedades**
-    Un centro de notificaciones dentro del dashboard para cambios de precio, recompensas, anuncios y actividad de cuenta.
+54. **Alertas de gas** — avisa cuando el gas de una red baja de tu umbral. **[S]**
+55. **Alertas de congestión** — avisa si una cadena va lenta antes de que intentes operar. **[S]**
+56. **Comprobador de airdrops** — revisa si tus direcciones son elegibles en campañas activas. **[M]**
+57. **Aviso anti-Sybil** — advierte si una campaña puede marcarte por multicuenta. **[S]**
+58. **Monitor de menciones de marca** — avisa si se menciona el proyecto fuera del servidor. **[M]**
+59. **Alerta de listados** — avisa si un token soportado se lista en un exchange relevante. **[S]**
+60. **Rotación on-call** — asigna guardias de soporte con avisos automáticos. **[M]**
 
-## Comunidad que se Mueve Sola
+## 9. Dinero: herramientas nuevas
 
-17. **Misiones de comunidad semanales**
-    Objetivos compartidos como completar cierta cantidad de minas, ayudar a nuevos usuarios o participar en un evento. La recompensa se desbloquea para todos.
+61. **Agenda de direcciones** — guarda contactos con etiqueta para enviar sin copiar direcciones. **[S]**
+62. **Enlaces de pago** — genera URLs "págame 5 WAX" con botón de cobro. **[S]**
+63. **Simulador de transacción** — prevé el resultado (coste, estado, memos) antes de enviar. **[M]**
+64. **Airdrop en lote por CSV** — reparte a una lista con validación previa y resumen. **[M]**
+65. **Centro de reembolsos** — solicitudes y aprobación de devoluciones con trazabilidad. **[M]**
+66. **Cashback en swaps** — pequeño retorno en puntos por operar en el bot. **[M]**
+67. **Patrocinio de gas** — el proyecto cubre el gas de los primeros retiros de usuarios nuevos. **[L]**
+68. **Redondeo solidario** — redondea tus pagos y dona el resto a una causa del servidor. **[S]**
 
-18. **Tablon de solicitudes**
-    Los miembros publican pequeñas necesidades: buscar un NFT, organizar un torneo, encontrar una comunidad o pedir ayuda tecnica. Otros pueden tomar la solicitud.
+## 10. Integridad y cumplimiento
 
-19. **Programa de embajadores**
-    Roles y recompensas para miembros que invitan comunidades, resuelven dudas o crean guias utiles.
+69. **Aceptación de normas versionada** — registra quién aceptó qué versión de las reglas. **[M]**
+70. **Privacidad en autoservicio** — exportar o borrar tus datos desde el dashboard. **[M]**
+71. **Exportación de auditoría** — logs exportables para revisión interna o compliance. **[M]**
+72. **Cribado de sanciones** — comprueba direcciones contra listas antes de permitir un retiro. **[M]**
+73. **KYC-lite opcional** — verificación básica voluntaria para desbloquear límites altos. **[L]**
+74. **Retención de datos configurable** — política de limpieza automática por tipo de dato. **[M]**
 
-20. **Sesiones de onboarding en vivo**
-    Un evento recurrente con recordatorio, lista de asistentes y una guia interactiva para explicar el bot a nuevos usuarios.
+## 11. Analítica personal
 
-21. **Mapa de comunidades DCORE**
-    Un directorio opcional de servidores que usan el bot, filtrable por idioma, tipo de comunidad y funciones activadas.
+75. **Calendario de actividad** — histórico visual estilo "contribuciones" de tu racha. **[S]**
+76. **Insights de gasto** — en qué, cuándo y con quién gastas más. **[M]**
+77. **Insights de ingresos** — de dónde vienen tus tokens y qué es más rentable. **[M]**
+78. **Comparativa con la media** — tu actividad frente a la del resto del servidor. **[S]**
+79. **Objetivos personales** — metas (ahorrar, minar X, votar) con seguimiento y recordatorios. **[M]**
+80. **Informe mensual personal** — resumen por DM con gráficos de tu mes. **[M]**
 
-22. **Capsulas de conocimiento**
-    Publicaciones cortas creadas por la comunidad: seguridad, redes, comandos y buenas practicas. Los usuarios pueden guardarlas y calificarlas.
+## 12. Operaciones y fiabilidad
 
-23. **Reconocimiento de ayuda real**
-    Al cerrar un ticket o resolver una pregunta, el usuario puede dar una insignia de agradecimiento sin valor financiero.
+81. **Panel de costes** — gasto de RPC y APIs por proveedor, visible en el dashboard. **[M]**
+82. **Guardas de cuota** — límites por proveedor externo con degradación elegante. **[M]**
+83. **Circuit breakers** — corta llamadas a una API caída y reintenta con backoff. **[M]**
+84. **Canary de dependencias** — PRs automáticos que actualizan librerías y corren los tests. **[M]**
+85. **SLO de latencia** — objetivos de latencia con alertas si se incumplen. **[M]**
+86. **Rotación de secretos** — recordatorio y guía para rotar claves periódicamente. **[S]**
+87. **Simulacro de recuperación** — restaura un backup en un entorno de prueba de forma programada. **[M]**
 
-24. **Sala de eventos temporales**
-    Un canal que se crea para eventos y se archiva con resultados, ganadores y galeria al terminar.
+## 13. Novedad y diversión
 
-## Economia con Mas Decisiones
+88. **Máquina expendedora** — canjea puntos por recompensas pequeñas aleatorias (siempre con fichas). **[S]**
+89. **Galleta de la fortuna** — mensaje personalizado distinto cada día. **[S]**
+90. **Clima real con bonus** — minijuego ligado al clima de la ciudad del usuario. **[S]**
+91. **Tienda de burbujas** — juego de gestión (comprar, servir, mejorar) con puntos. **[M]**
+92. **Ticker con voz (TTS)** — lee precios de tokens en un canal de voz a demanda. **[M]**
+93. **Radio de acertijos** — suelta retos periódicos automáticos en un canal. **[S]**
+94. **Medidor de hype** — el chat vota y el bot muestra la "temperatura" del momento. **[S]**
+95. **Trivia generativa** — preguntas nuevas creadas por IA sobre el tema del día. **[M]**
+96. **Traductor de jerga** — explica en el chat los términos cripto que no entiendas. **[S]**
+97. **Diario de sueños** — registro privado con tendencias y resumen. **[S]**
+98. **Sorteo de asientos** — reparto aleatorio verificable para eventos con plazas limitadas. **[S]**
+99. **Muro de la fama** — recopila y celebra los récords del servidor. **[S]**
+100. **Reto comunitario semanal** — meta colectiva con premio grupal al alcanzarla. **[S]**
 
-25. **Misiones de liquidez virtual**
-    Retos educativos que simulan decisiones de liquidez y riesgo sin mover fondos reales, con recompensas internas.
+---
 
-26. **Mercado de servicios entre miembros**
-    Un espacio moderado para ofrecer arte, diseno, moderacion o desarrollo, con hitos y confirmacion de entrega.
+## Victorias rápidas (empezar ya)
 
-27. **Colecciones de logros canjeables**
-    Logros por actividad positiva que se convierten en marcos, temas, insignias o ventajas cosmeticas no transferibles.
+Todas **[S]**, alto impacto y poco esfuerzo:
 
-28. **Temporadas con economia propia**
-    Cada temporada introduce un recurso temporal ganado por participar; al finalizar se transforma en reputacion o cosmeticos, no en saldo retirable.
-
-29. **Bolsillo de donaciones transparentes**
-    Un fondo visible con metas concretas para concursos, artistas o mantenimiento, incluyendo cada aporte y cada gasto aprobado.
-
-30. **Cofres cooperativos**
-    Grupos de usuarios completan tareas no financieras y abren un cofre con recompensas distribuidas de forma transparente.
-
-31. **Coleccionables de actividad**
-    Tarjetas no transferibles que registren momentos de la comunidad: primer evento, racha anual, ayuda destacada o lanzamiento de una funcion.
-
-32. **Pagos por hitos**
-    Para servicios internos, una solicitud divide el pago en etapas y libera cada etapa solo cuando ambas partes la confirman.
-
-## Mineria Convertida en Aventura
-
-33. **Mapa de expediciones**
-    Los mineros eligen una ruta semanal con decisiones, recursos limitados y recompensas asociadas a constancia, no solo a pulsar un boton.
-
-34. **Incidentes de red cooperativos**
-    Eventos breves donde la comunidad debe completar acciones coordinadas para estabilizar una red ficticia y conseguir un bonus colectivo.
-
-35. **Bitacora del minero**
-    Un diario visual con bloques especiales, mejores rachas, tokens descubiertos y estadisticas comparadas contra la semana anterior.
-
-36. **Contratos de exploracion**
-    Retos que se adaptan al nivel: visitar el explorer, aprender una red, completar una accion segura y responder una pregunta corta.
-
-37. **Especializaciones de minero**
-    El jugador elige una rama visual: explorador, analista, constructor o guardian. Cada una desbloquea objetivos y cosmeticos distintos.
-
-38. **Radio de mina**
-    Un resumen automatico con los descubrimientos y logros destacados de los mineros de la semana.
-
-## Dashboard y Automatizacion
-
-39. **Constructor de flujos para administradores**
-    Reglas del tipo: cuando un usuario llega a cierto nivel, publicar una bienvenida; cuando empieza un evento, activar un rol temporal.
-
-40. **Plantillas de comunidades**
-    Perfiles de configuracion para gaming, creadores, NFTs, estudio o soporte. Cada plantilla activa los modulos y canales recomendados.
-
-41. **Pagina de estado del ecosistema**
-    Estado publico de bots, APIs, redes, precios y tareas de mantenimiento, con historial de incidentes.
-
-42. **Resumen semanal editable**
-    El dashboard propone una publicacion con actividad, nuevos miembros, logros y eventos; un admin la ajusta antes de enviarla.
-
-43. **Centro de automatizaciones personales**
-    Usuarios configuran avisos sencillos: recordatorio de racha, llegada de una recompensa, cambio de precio o NFT listado.
-
-44. **Comparador de redes visual**
-    Una herramienta clara para comparar comisiones, velocidad, confirmaciones y formato de direccion antes de depositar o retirar.
-
-45. **Vista de salud de la comunidad**
-    No solo numero de miembros: participacion recurrente, tiempo de respuesta en tickets, nuevos usuarios activos y retencion semanal.
-
-46. **Modo de exhibicion para streamers**
-    Una escena publica y segura con leaderboard, eventos y actividad reciente, sin balances privados ni datos sensibles.
-
-## Ideas para Diferenciarse
-
-47. **Pasaporte multired**
-    Una experiencia de aprendizaje en la que el usuario obtiene sellos por comprender y usar cada red de forma segura.
-
-48. **Museo de la comunidad**
-    Archivo vivo de grandes momentos, eventos, memes, arte y contribuciones de usuarios, curado por moderadores.
-
-49. **Laboratorio de simulacion**
-    Un entorno sin fondos reales para aprender swaps, tarifas, confirmaciones y riesgos de red antes de usar las funciones reales.
-
-50. **Traductor de jerga cripto al contexto DCORE**
-    Al seleccionar terminos como gas, slippage, memo o seed, el usuario recibe una explicacion corta conectada con las acciones del bot.
-
-51. **Reto de seguridad mensual**
-    Mini escenarios interactivos para detectar phishing, redes incorrectas o direcciones sospechosas. Completarlo desbloquea una insignia.
-
-52. **Historias de contribucion**
-    Una publicacion mensual que muestra, con permiso de los usuarios, como alguien ayudo a la comunidad o construyo algo util con DCORE.
-
-## Orden Sugerido de Ejecucion
-
-1. Centro de seguridad personal, recibos verificables e historial administrativo.
-2. Inicio guiado, linea de tiempo personal y buscador universal.
-3. Misiones de comunidad, programa de embajadores y sesiones de onboarding.
-4. Mapa de expediciones, bitacora del minero y contratos de exploracion.
-5. Pagina de estado, plantillas de comunidades y resumen semanal editable.
+- **6** Guardián de slippage
+- **29** Generador de banners
+- **37** Acertijo diario
+- **41** Tablón de trueques
+- **51** Diccionario de snippets
+- **54** Alertas de gas
+- **59** Alerta de listados
+- **61** Agenda de direcciones

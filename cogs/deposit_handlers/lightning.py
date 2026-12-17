@@ -89,7 +89,7 @@ class LightningDeposit(BaseDeposit):
                         f"Amount: **{amount_sats:,} Sats** (`{amount_btc:.8f} BTC`)\n"
                         f"Payment Hash: `{payment_hash}`"
                     )
-                    await self.notify_user(user_id, "BTC", amount_btc, token_info, extra)
+                    await self.notify_user(user_id, "BTC", amount_btc, token_info, extra, tx_id=payment_hash)
                     await self.log_deposit(user_id, "BTC", amount_btc, payment_hash, "Lightning Network")
 
                     # Marcar invoice como pagado

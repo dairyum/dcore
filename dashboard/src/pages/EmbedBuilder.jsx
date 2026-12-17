@@ -1,6 +1,8 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { useAuth } from '../hooks/AuthContext'
 import { useNavigate } from 'react-router-dom'
+import { DiscordMessagePreview, embedIssues } from '../components/DiscordPreview'
+import AnnouncementComposer from '../components/AnnouncementComposer'
 
 const DISCORD_COLORS = [
   { name: 'Default', hex: '#000000' },
@@ -46,94 +48,6 @@ function hexToColorInt(h) {
   return parseInt(h.replace('#', ''), 16)
 }
 
-function EmbedPreview({ embed, timestamp }) {
-  const colorHex = colorIntToHex(embed.color || 0)
-  const hasContent = embed.title || embed.description || embed.fields.length > 0 || embed.image?.url || embed.thumbnail?.url || embed.author?.name || embed.footer?.text
-
-  if (!hasContent) {
-    return (
-      <div className="eb-preview-empty">
-        <i className="fas fa-eye"></i>
-        <p>Your embed preview will appear here in real-time</p>
-      </div>
-    )
-  }
-
-  return (
-    <div className="eb-discord-msg">
-      <div className="eb-msg-avatar">
-        <div className="eb-avatar-placeholder">DT</div>
-      </div>
-      <div className="eb-msg-content">
-        <div className="eb-msg-header">
-          <span className="eb-msg-username">DTEMPEST Bot</span>
-          <span className="eb-msg-bot-tag">BOT</span>
-          <span className="eb-msg-timestamp">{timestamp}</span>
-        </div>
-        <div className="eb-embed-wrapper">
-          <div className="eb-embed-pill" style={{ backgroundColor: colorHex === '#000000' ? '#000000' : colorHex }} />
-          <div className="eb-embed-body">
-            {embed.author?.name && (
-              <div className="eb-embed-author">
-                {embed.author.icon_url && <img src={embed.author.icon_url} alt="" className="eb-embed-author-icon" onError={e => e.target.style.display = 'none'} />}
-                {embed.author.url
-                  ? <a href={embed.author.url} className="eb-embed-author-name" target="_blank" rel="noopener">{embed.author.name}</a>
-                  : <span className="eb-embed-author-name">{embed.author.name}</span>
-                }
-              </div>
-            )}
-
-            {embed.title && (
-              <div className="eb-embed-title">
-                {embed.url
-                  ? <a href={embed.url} className="eb-embed-title-link" target="_blank" rel="noopener">{embed.title}</a>
-                  : embed.title
-                }
-              </div>
-            )}
-
-            {embed.description && (
-              <div className="eb-embed-description">{embed.description}</div>
-            )}
-
-            {embed.thumbnail?.url && (
-              <img src={embed.thumbnail.url} alt="" className="eb-embed-thumbnail" onError={e => e.target.style.display = 'none'} />
-            )}
-
-            {embed.fields.length > 0 && (
-              <div className="eb-embed-fields">
-                {embed.fields.map((f, i) => (
-                  <div key={i} className={`eb-embed-field${f.inline ? ' eb-field-inline' : ''}`}>
-                    <div className="eb-embed-field-name">{f.name || '\u200b'}</div>
-                    <div className="eb-embed-field-value">{f.value || '\u200b'}</div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {embed.image?.url && (
-              <div className="eb-embed-image-wrap">
-                <img src={embed.image.url} alt="" className="eb-embed-image" onError={e => e.target.style.display = 'none'} />
-              </div>
-            )}
-
-            {(embed.footer?.text || embed.timestamp) && (
-              <div className="eb-embed-footer">
-                {embed.footer?.icon_url && <img src={embed.footer.icon_url} alt="" className="eb-embed-footer-icon" onError={e => e.target.style.display = 'none'} />}
-                <span className="eb-embed-footer-text">
-                  {embed.footer?.text}
-                  {embed.footer?.text && embed.timestamp && <span className="eb-embed-footer-sep"> • </span>}
-                  {embed.timestamp && <span>{new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</span>}
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 function JsonModal({ embed, onClose, onImport }) {
   const [json, setJson] = useState(JSON.stringify(embed, null, 2))
   const [error, setError] = useState('')
@@ -146,6 +60,16 @@ function JsonModal({ embed, onClose, onImport }) {
   const handleImport = () => {
     try {
       const parsed = JSON.parse(json)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid embed')
+      for (const key of ['title', 'description', 'url']) if (parsed[key] != null && typeof parsed[key] !== 'string') throw new Error('Invalid text')
+      for (const [key, property] of [['author','name'],['footer','text'],['image','url'],['thumbnail','url']]) {
+        if (parsed[key] != null && (typeof parsed[key] !== 'object' || Array.isArray(parsed[key]))) throw new Error('Invalid property')
+        if (parsed[key]?.[property] != null && typeof parsed[key][property] !== 'string') throw new Error('Invalid text')
+      }
+      if (parsed.fields && (!Array.isArray(parsed.fields) || parsed.fields.some(field => !field || typeof field.name !== 'string' || typeof field.value !== 'string'))) throw new Error('Invalid fields')
+      if (parsed.color != null && (!Number.isInteger(parsed.color) || parsed.color < 0 || parsed.color > 0xffffff)) throw new Error('Invalid color')
+      if (parsed.timestamp != null && typeof parsed.timestamp !== 'boolean' && typeof parsed.timestamp !== 'string') throw new Error('Invalid timestamp')
+      if (typeof parsed.timestamp === 'string' && Number.isNaN(new Date(parsed.timestamp).getTime())) throw new Error('Invalid timestamp')
       const normalized = {
         ...DEFAULT_EMBED,
         ...parsed,
@@ -222,6 +146,9 @@ export default function EmbedBuilder() {
   const [resultType, setResultType] = useState('')
   const [content, setContent] = useState('')
   const [activeSection, setActiveSection] = useState('main')
+  const [previewMobile, setPreviewMobile] = useState(false)
+  const [previewTheme, setPreviewTheme] = useState('dark')
+  const { errors: previewErrors, total: previewTotal } = embedIssues(embed)
   const previewTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
 
   useEffect(() => {
@@ -287,6 +214,7 @@ export default function EmbedBuilder() {
   }
 
   const handleSend = async () => {
+    if (previewErrors.length) { setResult(previewErrors[0]); setResultType('error'); return }
     if (!channelId) {
       setResult('Please select a channel')
       setResultType('error')
@@ -386,6 +314,7 @@ export default function EmbedBuilder() {
         </div>
       </div>
 
+      <AnnouncementComposer channels={guildChannels} channelId={channelId} onChannel={setChannelId} onUse={draft => { setEmbed({ ...DEFAULT_EMBED, ...draft, fields: draft.fields || [] }); setResult(null) }} />
       <div className="eb-workspace">
         <div className="eb-editor-col">
           <div className="eb-section-tabs">
@@ -669,24 +598,14 @@ export default function EmbedBuilder() {
             <span className="eb-preview-hint">Updates in real-time</span>
           </div>
           <div className="eb-preview-area">
-            <div className="eb-discord-chat">
-              {content && (
-                <div className="eb-discord-msg eb-text-msg">
-                  <div className="eb-msg-avatar">
-                    <div className="eb-avatar-placeholder">DT</div>
-                  </div>
-                  <div className="eb-msg-content">
-                    <div className="eb-msg-header">
-                      <span className="eb-msg-username">DTEMPEST Bot</span>
-                      <span className="eb-msg-bot-tag">BOT</span>
-                      <span className="eb-msg-timestamp">{previewTime}</span>
-                    </div>
-                    <div className="eb-text-content">{content}</div>
-                  </div>
-                </div>
-              )}
-              <EmbedPreview embed={embed} timestamp={previewTime} />
+            <div className="dp-preview-controls" aria-label="Preview appearance">
+              <button type="button" aria-pressed={!previewMobile} onClick={() => setPreviewMobile(false)}>Desktop</button>
+              <button type="button" aria-pressed={previewMobile} onClick={() => setPreviewMobile(true)}>Mobile</button>
+              <button type="button" aria-pressed={previewTheme === 'light'} onClick={() => setPreviewTheme(value => value === 'dark' ? 'light' : 'dark')}>Light theme</button>
             </div>
+            <DiscordMessagePreview embed={embed} content={content} timestamp={previewTime} mobile={previewMobile} theme={previewTheme} />
+            <p className="dp-limits">{previewTotal.toLocaleString()} / 6,000 embed characters · Theme and client fonts may vary.</p>
+            {previewErrors.map(error => <p className="dp-errors" key={error}>{error}</p>)}
           </div>
         </div>
       </div>

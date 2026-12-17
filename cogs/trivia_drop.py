@@ -1,5 +1,5 @@
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 from discord import app_commands
 from discord.ui import Button, View
 import asyncio
@@ -11,7 +11,14 @@ import time
 import aiohttp
 from datetime import datetime, timezone, timedelta
 from pymongo import UpdateOne
+from pymongo.errors import AutoReconnect, NetworkTimeout, ServerSelectionTimeoutError
 from tools.balance_helper import get_cached_price_async
+from typing import Literal
+from decimal import Decimal
+import math
+from tools.nft_actions import NFTActionError, confirm
+from tools.trivia_sessions import TriviaSessions, TriviaAnswer
+from tools.ratelimit import owner_cooldown
 
 log = logging.getLogger("trivia_drop")
 
@@ -41,6 +48,55 @@ _FALLBACK_QUESTIONS = [
 _opentdb_token: str | None = None
 _opentdb_category_cache: list = []
 _opentdb_last_request_ts: float = 0.0
+_question_lock = asyncio.Lock()
+
+
+async def generate_trivia_set(topic, difficulty, rounds):
+    """Fetch the complete requested set before charging. Never silently change its category."""
+    global _opentdb_last_request_ts, _opentdb_token
+    async with _question_lock:
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
+                token = await _opentdb_get_token(session)
+                category = await _opentdb_match_category(session, topic)
+                if topic and category is None:
+                    raise NFTActionError('No matching Open Trivia DB category. Use a name such as Geography, Sports or Film, or leave topic empty.')
+                wait = _OPENTDB_RATE_LIMIT_SECONDS - (time.monotonic() - _opentdb_last_request_ts)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                params = {'amount': rounds, 'type': 'multiple', 'encode': 'url3986'}
+                if token:
+                    params['token'] = token
+                if category:
+                    params['category'] = category
+                if difficulty != 'any':
+                    params['difficulty'] = difficulty
+                _opentdb_last_request_ts = time.monotonic()
+                async with session.get(OPENTDB_API_URL, params=params) as response:
+                    response.raise_for_status()
+                    data = await response.json()
+                if data.get('response_code') in (3, 4):
+                    _opentdb_token = None
+                if data.get('response_code') != 0 or len(data.get('results') or []) != rounds:
+                    raise NFTActionError('The requested question set is unavailable. Try fewer rounds or another category. No tokens were charged.')
+                from urllib.parse import unquote
+                clean = lambda text: html.unescape(unquote(text))
+                result, seen = [], set()
+                for raw in data['results']:
+                    question, correct = clean(raw['question']), clean(raw['correct_answer'])
+                    options = [correct] + [clean(value) for value in raw['incorrect_answers']]
+                    if (len(options) != 4 or len(set(options)) != 4 or question.casefold() in seen
+                            or len(question) > 1000 or any(len(option) > 500 for option in options)):
+                        raise NFTActionError('The question set contains repeated or incomplete questions. No tokens were charged.')
+                    if difficulty != 'any' and raw.get('difficulty') != difficulty:
+                        raise NFTActionError('The API returned a different difficulty. No tokens were charged.')
+                    seen.add(question.casefold())
+                    random.SystemRandom().shuffle(options)
+                    result.append({'question': question, 'options': options, 'correct_index': options.index(correct),
+                        'category': clean(raw['category']), 'difficulty': raw['difficulty'], 'source': 'Open Trivia DB · CC BY-SA 4.0'})
+                return result
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError) as exc:
+            raise NFTActionError('The trivia question service is unavailable. No tokens were charged; try again later.') from exc
 
 
 def parse_duration(duration_str):
@@ -214,7 +270,27 @@ class TriviaDrop(commands.Cog):
         self.bot = bot
         self.trivia_drops_collection = self.bot.trivia_drops_collection
         self.wallets_collection = self.bot.wallets_collection
+        self.sessions = TriviaSessions(bot)
         self.bot.loop.create_task(self.wait_for_ready())
+
+    async def cog_load(self):
+        await asyncio.to_thread(self.sessions.rows.create_index, [('state', 1), ('announced', 1), ('next_check', 1)])
+        self.bot.add_dynamic_items(TriviaAnswer)
+        self.session_tick.add_exception_type(AutoReconnect, NetworkTimeout, ServerSelectionTimeoutError)
+        self.session_tick.start()
+
+    async def cog_unload(self):
+        self.session_tick.cancel()
+        self.bot.remove_dynamic_items(TriviaAnswer)
+
+    @tasks.loop(seconds=3)
+    async def session_tick(self):
+        if self.bot.is_ready():
+            await self.sessions.tick()
+
+    @session_tick.before_loop
+    async def before_session_tick(self):
+        await self.bot.wait_until_ready()
 
     @property
     def tokens(self):
@@ -454,101 +530,60 @@ class TriviaDrop(commands.Cog):
         await loop.run_in_executor(None, lambda: self.trivia_drops_collection.delete_one({"message_id": message_id}))
         log.info(f"Trivia drop {message_id} finished: {len(winners)}/{len(answers)} correct")
 
-    @commands.hybrid_command(name="triviadrop", description="Start a trivia drop — correct answers split the pool")
-    @app_commands.describe(
-        amount="Token amount to give away",
-        token="Token symbol",
-        duration="How long users have to answer (e.g., 30s, 1m, 2m)",
-        topic="Optional category (e.g. Geography, Sports, Film) — random category if omitted or no match"
-    )
-    async def triviadrop(self, ctx: commands.Context, amount: float, token: str, duration: str = "45s", topic: str = ""):
-        if ctx.interaction:
-            await ctx.interaction.response.defer(ephemeral=False)
-
-        loop = asyncio.get_event_loop()
-
-        if amount <= 0:
-            await ctx.send("❌ Amount must be positive.", ephemeral=True)
+    @commands.hybrid_command(name="triviadrop", description="Run a trivia tournament with a fixed total budget")
+    @owner_cooldown(1, 30, commands.BucketType.user)
+    @app_commands.describe(amount="Total tournament budget, charged once", token="Token symbol",
+        duration="Answer time per round, e.g. 30s or 1m", topic="Open Trivia DB category, e.g. Geography or Film",
+        difficulty="Question difficulty", rounds="Number of rounds: 1–10", budget_id="Optional NOVO event budget from /budget list")
+    async def triviadrop(self, ctx: commands.Context, amount: float, token: str, duration: str = "45s", topic: str = "",
+                         difficulty: Literal['any', 'easy', 'medium', 'hard'] = 'any', rounds: int = 1, budget_id: str = None):
+        await ctx.defer(ephemeral=True)
+        token = token.upper()
+        token_info = next((item for item in self.tokens if item['symbol'] == token), None)
+        if not token_info or not re.fullmatch(r'[A-Z0-9]{1,12}', token):
+            await ctx.send('Choose a supported token.', ephemeral=True)
             return
-
+        precision = int(token_info.get('precision', 8))
+        if (not math.isfinite(amount) or not 0 < amount <= 1_000_000 or not 1 <= rounds <= 10
+                or Decimal(str(amount)) != Decimal(str(amount)).quantize(Decimal(1).scaleb(-precision))):
+            await ctx.send('Use a positive budget up to 1,000,000 within token precision, and 1–10 rounds.', ephemeral=True)
+            return
         try:
             duration_seconds = parse_duration(duration)
-        except ValueError as e:
-            await ctx.send(f"❌ {e}", ephemeral=True)
+            if not 10 <= duration_seconds <= 600:
+                raise ValueError('Each round must allow 10–600 seconds to answer.')
+            if budget_id:
+                from tools.community_budget import REFERENCE, organizer_access, prize_amount
+                if not ctx.guild or token != 'NOVO' or not REFERENCE.fullmatch(budget_id):
+                    raise NFTActionError('Choose NOVO and a valid budget ID from /budget list in this server.')
+                prize_amount(self.bot, amount)
+                budget = await asyncio.to_thread(self.bot.db['event_budgets'].find_one,
+                    {'_id': budget_id, 'guild_id': str(ctx.guild.id), 'status': 'open'})
+                if not budget or not organizer_access(budget, ctx.author) or budget['available'].to_decimal() < Decimal(str(amount)):
+                    raise NFTActionError('The selected budget is unavailable or has insufficient NOVO.')
+            else:
+                wallet = await asyncio.to_thread(self.wallets_collection.find_one, {'user_id': str(ctx.author.id)})
+                if self._get_balance(wallet, token) < amount:
+                    raise NFTActionError('Insufficient balance for this tournament budget.')
+            questions = await generate_trivia_set(topic, difficulty, rounds)
+        except (NFTActionError, ValueError) as exc:
+            await ctx.send(str(exc), ephemeral=True)
             return
-        duration_seconds = max(10, min(duration_seconds, 600))
-
-        token = token.upper()
-        token_info = next((t for t in self.tokens if t['symbol'] == token), None)
-        if not token_info:
-            await ctx.send(f"❌ Token not found. Available: {', '.join([t['symbol'] for t in self.tokens])}", ephemeral=True)
+        card = discord.Embed(title='Review trivia tournament', color=0x5865F2,
+            description=f"Total budget: **{amount:g} {token}** reserved from "
+                        f"{f'event budget `{budget_id}`' if budget_id else 'your wallet'}.\n"
+                        f"Rounds: **{rounds}** · **{duration_seconds} seconds** each.\n"
+                        f"Category: **{topic or 'Mixed categories'}** · Difficulty: **{difficulty}**.\n\n"
+                        'Each correct answer earns one point. The final budget is shared proportionally to points, '
+                        'within token precision. The organizer cannot play. With no correct answers or if the tournament cannot continue, the budget is returned.')
+        if not await confirm(ctx, card):
             return
-
-        user_id = str(ctx.author.id)
-
-        # Atomic deduction — only succeeds if balance >= amount, same
-        # race-condition-safe pattern as /airdrop.
-        deduct_result = await loop.run_in_executor(
-            None,
-            lambda: self.wallets_collection.find_one_and_update(
-                {'user_id': user_id, token: {'$gte': amount}},
-                {'$inc': {token: -amount}},
-                return_document=True
-            )
-        )
-        if not deduct_result:
-            sender_wallet = await loop.run_in_executor(None, lambda: self.wallets_collection.find_one({'user_id': user_id}))
-            sender_balance = self._get_balance(sender_wallet, token)
-            await ctx.send(f"❌ **Insufficient Balance**: You have {self._fmt_amount(sender_balance, token_info)} {token}", ephemeral=True)
+        try:
+            session = await self.sessions.create(ctx, token_info, amount, duration_seconds, questions, budget_id=budget_id)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
             return
-
-        trivia = await generate_trivia_question(topic)
-
-        price = await get_cached_price_async(token_info)
-        total_value = round(amount * price, 6) if price else None
-        value_str = f"(≈${total_value:.6f})" if total_value else ""
-
-        end_time = datetime.now(timezone.utc) + timedelta(seconds=duration_seconds)
-        emoji = token_info.get('emoji', '\U0001f9e0')
-        amount_str = f"{emoji} {self._fmt_amount(amount, token_info)} {token}"
-
-        options_text = "\n".join(f"**{ANSWER_LABELS[i]}.** {opt}" for i, opt in enumerate(trivia['options']))
-
-        embed = discord.Embed(
-            title="\U0001f9e0 Trivia Drop!",
-            description=(
-                f"<@{ctx.author.id}> started a trivia drop of **{amount_str}** {value_str}\n\n"
-                f"**{trivia['question']}**\n\n{options_text}"
-            ),
-            color=0x9B59B6
-        )
-        embed.set_footer(text=f"Answer correctly to win a share • Ends today at {end_time.strftime('%H:%M')}")
-
-        message = await ctx.send(embed=embed)
-
-        view = TriviaDropView(self, token_info, amount, duration_seconds, user_id, trivia['options'])
-        view.message = message
-        await message.edit(view=view)
-        self.bot.add_view(view, message_id=message.id)
-
-        trivia_data = {
-            "message_id": str(message.id),
-            "channel_id": str(ctx.channel.id),
-            "token_symbol": token,
-            "amount": amount,
-            "duration": duration_seconds,
-            "start_time": datetime.now(timezone.utc).isoformat(),
-            "question": trivia['question'],
-            "options": trivia['options'],
-            "correct_index": trivia['correct_index'],
-            "answers": {},
-            "user_id": user_id
-        }
-        await loop.run_in_executor(None, lambda: self.trivia_drops_collection.insert_one(trivia_data))
-
-        self.bot.loop.create_task(self._countdown(trivia_data, view))
-
-        log.info(f"Trivia drop started by {user_id}: {amount} {token} for {duration_seconds}s")
+        await ctx.send(f"Tournament funded. Receipt: `{session['_id']}`. Round 1 will appear in this channel shortly.", ephemeral=True)
 
 
 async def setup(bot):

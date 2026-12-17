@@ -124,22 +124,6 @@ function Overview() {
     } catch (e) { setResult({ error: e.message }); } finally { setLoading(false); }
   };
 
-  const handleCustomAction = async (e) => {
-    e.preventDefault();
-    const formData = new FormData(e.target);
-    const endpoint = formData.get('endpoint');
-    const payload = {};
-    for (const [key, value] of formData.entries()) if (key !== 'endpoint') payload[key] = value;
-    setLoading(true);
-    setResult(null);
-    try {
-      const res = await fetch('/api/admin/' + endpoint, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'include', body: JSON.stringify(payload),
-      });
-      setResult(await res.json());
-    } catch (err) { setResult({ error: err.message }); } finally { setLoading(false); }
-  };
-
   return (
     <>
       <div className="grid-2">
@@ -192,12 +176,9 @@ function Overview() {
         </div>
         <div className="grid-2" style={{ gap: 16 }}>
           {[
-            { id: 'reload_cogs', label: 'Reload All Cogs', desc: 'Hot reload all Discord bot cogs', icon: 'fas fa-sync', color: 'cyan' },
-            { id: 'sync_commands', label: 'Sync Slash Commands', desc: 'Register slash commands with Discord', icon: 'fas fa-slash', color: 'cyan' },
             { id: 'update_prices', label: 'Force Price Update', desc: 'Fetch fresh prices from all APIs', icon: 'fas fa-coins', color: 'emerald' },
             { id: 'clear_cache', label: 'Clear Price Cache', desc: 'Reset cached token prices', icon: 'fas fa-trash', color: 'red' },
             { id: 'backup_db', label: 'Trigger DB Backup', desc: 'Create MongoDB backup snapshot', icon: 'fas fa-database', color: 'purple' },
-            { id: 'health_check', label: 'Health Check', desc: 'Check all external API connections', icon: 'fas fa-heartbeat', color: 'magenta' },
             { id: 'broadcast', label: 'Broadcast Message', desc: 'Send announcement to all servers', icon: 'fas fa-bullhorn', color: 'orange' },
             { id: 'cleanup', label: 'Cleanup Old Data', desc: 'Remove expired airdrops, old txs', icon: 'fas fa-broom', color: 'red' },
           ].map(btn => (
@@ -220,35 +201,7 @@ function Overview() {
 
       <ResultBox title={action.toUpperCase()} result={result} />
 
-      <section style={{ marginTop: 24 }}>
-        <div className="section-header">
-          <div className="section-icon" style={{ background: '#a855f715', color: 'var(--purple)' }}><i className="fas fa-code"></i></div>
-          <div className="section-title">CUSTOM API CALL</div>
-          <div className="section-desc">DIRECT ENDPOINT ACCESS</div>
-        </div>
-        <div className="panel">
-          <form onSubmit={handleCustomAction} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16 }}>
-              <Field label="ENDPOINT">
-                <input name="endpoint" placeholder="e.g., reload_cogs, tokens, webhooks" style={inputStyle} required />
-              </Field>
-              <Field label="METHOD">
-                <select name="method" style={{ ...inputStyle, fontFamily: 'var(--font-body)' }}>
-                  <option value="POST">POST</option>
-                  <option value="GET">GET</option>
-                  <option value="DELETE">DELETE</option>
-                </select>
-              </Field>
-            </div>
-            <Field label="PAYLOAD (JSON)">
-              <textarea name="payload" placeholder='{"key": "value"}' rows={4} style={{ ...inputStyle, resize: 'vertical' }} />
-            </Field>
-            <button type="submit" disabled={loading} className="btn-primary" style={{ width: 'fit-content' }}>
-              <i className="fas fa-paper-plane" style={{ marginRight: 8 }}></i> EXECUTE
-            </button>
-          </form>
-        </div>
-      </section>
+
     </>
   );
 }

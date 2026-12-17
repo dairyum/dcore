@@ -1,6 +1,9 @@
 # tracker.py — Price Tracker: Alcor Exchange (WAX) + CoinGecko (WAX nativo + EVM)
 import discord
-from discord.ext import commands
+import asyncio
+import math
+from typing import Literal
+from discord.ext import commands, tasks
 from discord import app_commands
 import aiohttp
 import logging
@@ -8,6 +11,13 @@ import io
 import time
 from datetime import datetime, timezone
 from tools.embeds import send_loading, error_embed
+from tools.token_charts import wax_chart, clean_points
+from tools.wax_prices import wax_token_ids, positive_price
+from urllib.parse import quote
+from tools.price_alerts import PriceAlerts, AlertModal, show_alerts
+from tools.alert_digest import deliver_digests
+from tools.provider_access import provider_request, interactive_reads
+from tools.cache_utils import LRUCache
 
 logger = logging.getLogger(__name__)
 
@@ -26,13 +36,8 @@ ALCOR_V2_TICKER_CHARTS = "https://wax.alcor.exchange/api/v2/tickers/{ticker_id}/
 COINGECKO_PRICE  = "https://api.coingecko.com/api/v3/simple/price"
 COINGECKO_CHART  = "https://api.coingecko.com/api/v3/coins/{id}/market_chart"
 
-# GeckoTerminal on-chain OHLCV — fallback for when Alcor's own charts
-# endpoint above has no data (verified live: it currently 404s for every
-# market, not just obscure ones, so this is the source doing the real work
-# right now). GeckoTerminal indexes the WAX network directly, and its pool
-# address for any Alcor pair is just "swap.alcor:{the same market_id}" —
-# confirmed live, no separate lookup needed.
-GECKOTERMINAL_OHLCV = "https://api.geckoterminal.com/api/v2/networks/wax/pools/swap.alcor%3A{id}/ohlcv/{timeframe}"
+# WAX AMM history is resolved by token contract and verified pool
+# relationships in tools/token_charts.py. Spot market IDs are not AMM pool IDs.
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuración de tokens
@@ -92,7 +97,8 @@ def fmt_change(v: float) -> str:
 
 async def cg_price(session: aiohttp.ClientSession, coin_id: str) -> float:
     try:
-        async with session.get(
+        async with provider_request(
+            session, 'get',
             COINGECKO_PRICE,
             params={"ids": coin_id, "vs_currencies": "usd",
                     "include_24hr_change": "true"}
@@ -107,7 +113,8 @@ async def cg_price(session: aiohttp.ClientSession, coin_id: str) -> float:
 async def cg_price_and_change(session: aiohttp.ClientSession, coin_id: str) -> tuple:
     """Devuelve (precio, cambio_24h)."""
     try:
-        async with session.get(
+        async with provider_request(
+            session, 'get',
             COINGECKO_PRICE,
             params={"ids": coin_id, "vs_currencies": "usd",
                     "include_24hr_change": "true"}
@@ -127,7 +134,7 @@ async def cg_chart(session: aiohttp.ClientSession, coin_id: str, days: int = 1) 
     """Devuelve (timestamps_ms, prices) o (None, None)."""
     try:
         url = COINGECKO_CHART.format(id=coin_id)
-        async with session.get(url, params={"vs_currency": "usd", "days": str(days)}) as r:
+        async with provider_request(session, 'get', url, params={"vs_currency": "usd", "days": str(days)}) as r:
             if r.status == 200:
                 pts = (await r.json()).get("prices", [])
                 if len(pts) >= 2:
@@ -148,7 +155,7 @@ async def alcor_token_info(session: aiohttp.ClientSession, slug: str) -> dict | 
     Devuelve: usd_price, change24, volume24  (NO tiene market_id numérico).
     """
     try:
-        async with session.get(ALCOR_V2_TOKEN.format(slug=slug)) as r:
+        async with provider_request(session, 'get', ALCOR_V2_TOKEN.format(slug=slug)) as r:
             if r.status == 200:
                 return await r.json()
             logger.warning(f"alcor_token_info({slug}) HTTP {r.status}")
@@ -164,15 +171,13 @@ ALCOR_MARKETS_TTL = 300  # 5 minutos
 
 
 async def _get_alcor_market(session: aiohttp.ClientSession, symbol: str, contract: str) -> dict | None:
-    """Loads/caches Alcor's v1 markets list and returns the full market dict
-    (has both the numeric `id` and the string `ticker_id`) matching
-    base_token.str == SYMBOL and base_token.contract == contract."""
+    """Find a spot market whose base is the exact requested asset and quote is WAX."""
     global _alcor_markets_cache, _alcor_markets_ts
 
     now = time.time()
     if now - _alcor_markets_ts > ALCOR_MARKETS_TTL or not _alcor_markets_cache:
         try:
-            async with session.get(ALCOR_V1_MARKETS) as r:
+            async with provider_request(session, 'get', ALCOR_V1_MARKETS) as r:
                 if r.status == 200:
                     _alcor_markets_cache = await r.json()
                     _alcor_markets_ts = now
@@ -187,23 +192,22 @@ async def _get_alcor_market(session: aiohttp.ClientSession, symbol: str, contrac
     sym_up  = symbol.upper()
     con_low = contract.lower()
 
-    # The token we want can be listed as either side of the pair (base_token
-    # or quote_token) — e.g. SHIT/meta33matrix is the *quote* token against
-    # WAX as base in Alcor's own market list, confirmed live.
+    # Reverse-oriented pairs are resolved explicitly by the pool history API.
+    def identity(token):
+        raw = str(token.get('symbol') or token.get('str') or token.get('id') or '')
+        name = raw.split('@')[0].split(',')[-1].split('-')[0].upper()
+        return name, str(token.get('contract') or '').lower()
     for m in _alcor_markets_cache:
-        for side in ("base_token", "quote_token"):
-            tok = m.get(side) or {}
-            t_sym = (tok.get("str") or tok.get("id") or "").split("@")[0].upper()
-            t_con = (tok.get("contract") or "").lower()
-            if t_sym == sym_up and t_con == con_low:
-                return m
+        if (identity(m.get('base_token') or {}) == (sym_up, con_low)
+                and identity(m.get('quote_token') or {}) == ('WAX', 'eosio.token')):
+            return m
 
     logger.warning(f"_get_alcor_market: {symbol}/{contract} no encontrado en {len(_alcor_markets_cache)} markets")
     return None
 
 
 async def alcor_get_market_id(session: aiohttp.ClientSession, symbol: str, contract: str) -> int | None:
-    """Numeric market id (used for GeckoTerminal's swap.alcor:{id} pool lookup)."""
+    """Numeric spot market ID; it is not an AMM pool address."""
     m = await _get_alcor_market(session, symbol, contract)
     mid = m.get("id") if m else None
     return mid if isinstance(mid, int) and mid > 0 else None
@@ -235,7 +239,7 @@ async def alcor_chart(
     url     = ALCOR_V2_TICKER_CHARTS.format(ticker_id=ticker_id)
     params  = {"resolution": resolution, "from": from_ms, "to": now_ms}
     try:
-        async with session.get(url, params=params) as r:
+        async with provider_request(session, 'get', url, params=params) as r:
             if r.status == 200:
                 candles = await r.json()
                 if candles and len(candles) >= 2:
@@ -251,45 +255,16 @@ async def alcor_chart(
     return None, None
 
 
-async def geckoterminal_chart(session: aiohttp.ClientSession, market_id: int, timeframe: str = "hour", limit: int = 100) -> tuple:
-    """GeckoTerminal OHLCV for the same Alcor pool. Returns (timestamps_ms,
-    close_prices) or (None, None). Their list comes newest-first; we
-    reverse it to match alcor_chart's oldest-first order."""
-    url = GECKOTERMINAL_OHLCV.format(id=market_id, timeframe=timeframe)
-    try:
-        async with session.get(url, params={"limit": limit}) as r:
-            if r.status == 200:
-                data = await r.json()
-                candles = (data.get("data", {}).get("attributes", {}) or {}).get("ohlcv_list") or []
-                if len(candles) >= 2:
-                    candles = list(reversed(candles))  # oldest first
-                    ts  = [int(c[0]) * 1000 for c in candles]
-                    cls = [float(c[4]) for c in candles]  # close
-                    logger.info(f"geckoterminal_chart market={market_id} {timeframe}: {len(ts)} candles")
-                    return ts, cls
-                logger.warning(f"geckoterminal_chart market={market_id}: no candles")
-            else:
-                logger.warning(f"geckoterminal_chart market={market_id} HTTP {r.status}")
-    except Exception as e:
-        logger.error(f"geckoterminal_chart(market_id={market_id}): {e}")
-    return None, None
+async def alcor_chart_with_fallback(session: aiohttp.ClientSession, ticker_id: str | None, market_id: int | None, hours: int = 24) -> tuple:
+    """Try a verified Alcor spot ticker at several resolutions.
 
-
-async def alcor_chart_with_fallback(session: aiohttp.ClientSession, ticker_id: str | None, market_id: int | None) -> tuple:
-    """Tries Alcor's real spot-orderbook chart endpoint (keyed by ticker_id)
-    first, then falls back to GeckoTerminal's on-chain OHLCV for the same
-    pool's swap-AMM pool id if the pair has no spot-orderbook history."""
+    market_id is retained for callers; it is never reused as an AMM pool ID.
+    """
     if ticker_id:
-        for resolution, hours in [(60, 24), (15, 24), (240, 120), (1440, 720)]:
+        for resolution in ([1, 5] if hours == 1 else [15, 60] if hours == 24 else [60, 240]):
             ts, prices = await alcor_chart(session, ticker_id, resolution=resolution, hours=hours)
-            if ts and len(ts) >= 6:
+            if ts and len(ts) >= 2:
                 return ts, prices, "alcor.exchange"
-
-    if market_id:
-        for timeframe in ["hour", "day"]:
-            ts, prices = await geckoterminal_chart(session, market_id, timeframe=timeframe)
-            if ts and len(ts) >= 6:
-                return ts, prices, "geckoterminal.com"
 
     return None, None, None
 
@@ -305,6 +280,8 @@ def build_chart_png(
     current_price: float,
     change_24h: float,
     source: str = "alcor.exchange",
+    period_label: str = "24h",
+    currency: str = "USD",
 ) -> io.BytesIO | None:
     try:
         import matplotlib
@@ -334,12 +311,13 @@ def build_chart_png(
         ax.fill_between(times, vals, min(vals) * 0.998, alpha=0.18, color=accent, zorder=2)
         ax.plot(times[-1], vals[-1], "o", color=accent, markersize=5, zorder=4)
 
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M", tz=timezone.utc))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b %H:%M" if period_label == "7d" else "%H:%M", tz=timezone.utc))
         ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=4, maxticks=8))
         plt.xticks(rotation=30, ha="right", color=dim, fontsize=8)
 
         def yfmt(v, _):
             if v <= 0:     return ""
+            if currency != "USD": return f"{v:.8g} {currency}"
             if v < 0.0001: return f"${v:.7f}"
             if v < 0.01:   return f"${v:.5f}"
             if v < 1:      return f"${v:.4f}"
@@ -354,10 +332,11 @@ def build_chart_png(
         ax.grid(True, alpha=0.5, color="#21262d", linestyle="-", linewidth=0.4)
 
         ax.set_title(
-            f"{symbol}  •  {fmt_price(current_price)}  •  {fmt_change(change_24h)} (24h)",
+            f"{symbol}  •  {current_price:.8g} {currency}  •  {fmt_change(change_24h)} ({period_label})",
             color=accent, fontsize=13, fontweight="bold", pad=10
         )
-        ax.set_ylabel("Price (USD)", color=dim, fontsize=9)
+        ax.set_ylabel(f"Price ({currency})", color=dim, fontsize=9)
+        ax.set_xlabel("Time (UTC)", color=dim, fontsize=9)
         fig.text(0.99, 0.01, source, ha="right", va="bottom", fontsize=7, color="#444c56")
 
         plt.tight_layout()
@@ -381,6 +360,56 @@ def build_chart_png(
 class PriceTracker(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.chart_lock = asyncio.Lock()
+        self.last_display_prices = LRUCache(max_size=500)
+
+    async def cog_load(self):
+        if hasattr(self.bot, 'db'):
+            self.alerts = PriceAlerts(self.bot, self.alert_quote)
+            await asyncio.to_thread(self.alerts.collection.create_index, [('active', 1), ('next_check', 1)])
+            events = self.bot.db['alert_digest_events']
+            await asyncio.to_thread(events.create_index, [('sent', 1), ('check_at', 1)])
+            await asyncio.to_thread(events.create_index, [('owner', 1), ('source', 1), ('sent', 1)])
+            await asyncio.to_thread(events.create_index, 'expires', expireAfterSeconds=0)
+            self.check_price_alerts.start()
+
+    def cog_unload(self):
+        self.check_price_alerts.cancel()
+
+    async def alert_quote(self, token):
+        symbol = token['symbol'].upper()
+        network = token.get('blockchain', 'wax').lower()
+        contract = token.get('contract') or token.get('contract_address')
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
+            if network == 'wax' and not (symbol == 'WAX' and contract in (None, '', 'eosio.token')):
+                slug, _ = wax_token_ids(symbol, contract, ALCOR_ONLY_TOKENS)
+                if not slug:
+                    return None
+                data = await alcor_token_info(session, slug)
+                price = positive_price((data or {}).get('usd_price'))
+                return (price, 'alcor.exchange') if price else None
+            coin = (token.get('coingecko_id') or
+                    (COINGECKO_WAX_TOKENS if network == 'wax' else COINGECKO_EVM_TOKENS).get(symbol))
+            if coin:
+                price, _ = await cg_price_and_change(session, coin)
+                price = positive_price(price)
+                return (price, 'coingecko.com') if price else None
+        return None
+
+    @tasks.loop(seconds=60)
+    async def check_price_alerts(self):
+        try:
+            await self.alerts.poll()
+        except Exception:
+            logger.exception('Price alert check will retry')
+        try:
+            await deliver_digests(self.bot)
+        except Exception:
+            logger.exception('Daily alert delivery will retry')
+
+    @check_price_alerts.before_loop
+    async def before_price_alerts(self):
+        await self.bot.wait_until_ready()
 
     @property
     def tokens(self) -> list:
@@ -391,7 +420,7 @@ class PriceTracker(commands.Cog):
     # ──────────────────────────────────────────────────────────────
     @commands.hybrid_command(name="price", description="Check token price with 24h chart")
     @app_commands.describe(token="Token symbol  ej: AGAR, WAX, DTEM, ETH, BNB")
-    async def price(self, ctx: commands.Context, token: str | None = None):
+    async def price(self, ctx: commands.Context, token: str | None = None, period: Literal["1h", "24h", "7d"] = "24h"):
         await ctx.defer()
         loading = await send_loading(ctx, "Fetching price...", "Pulling live price + chart data from Alcor / CoinGecko / GeckoTerminal.")
 
@@ -412,9 +441,16 @@ class PriceTracker(commands.Cog):
             await loading.edit(content=None, embed=error_embed("No Tokens Configured", "Use `/supported` to see available tokens."))
             return
 
+        with interactive_reads():
+            await self.render_period(loading, token_info, {'1h': 1, '24h': 24, '7d': 168}[period], ctx.author.id)
+
+    async def render_period(self, loading, token_info, hours, owner_id):
+        view = PricePeriodView(self, token_info, owner_id, hours)
         symbol     = token_info["symbol"].upper()
         blockchain = token_info.get("blockchain", "wax").lower()
         emoji      = token_info.get("emoji", "🪙")
+        identity = (blockchain, symbol, token_info.get("contract") or token_info.get("contract_address"),
+                    token_info.get("coingecko_id"))
 
         current_price = change_24h = volume_24h = 0.0
         high_24h = low_24h = 0.0
@@ -422,64 +458,60 @@ class PriceTracker(commands.Cog):
         pair_url = "https://alcor.exchange"
         timestamps = prices_hist = None
         chart_source = None
+        chart_currency, market_name, price_time = 'USD', None, None
 
         timeout = aiohttp.ClientTimeout(total=20)
         async with aiohttp.ClientSession(timeout=timeout) as session:
 
             # ── WAX priced on CoinGecko (e.g. native WAX) ────────────────
-            if blockchain == "wax" and symbol in COINGECKO_WAX_TOKENS:
+            if (blockchain == "wax" and symbol in COINGECKO_WAX_TOKENS
+                    and (token_info.get("contract") or token_info.get("contract_address")) in (None, "", "eosio.token")):
                 cg_id = COINGECKO_WAX_TOKENS[symbol]
                 current_price, change_24h = await cg_price_and_change(session, cg_id)
-                timestamps, prices_hist   = await cg_chart(session, cg_id)
+                price_time = int(time.time())
+                timestamps, prices_hist   = await cg_chart(session, cg_id, days=7 if hours == 168 else 1)
                 dex_name = "COINGECKO"
                 chain    = "WAX"
                 pair_url = f"https://www.coingecko.com/en/coins/{cg_id}"
                 chart_source = "coingecko.com"
 
-            # ── Tokens WAX solo en Alcor (AGAR, DTEM, etc.) ─────────────────
-            elif blockchain == "wax":
-                slug = (
-                    ALCOR_ONLY_TOKENS.get(symbol)
-                    or token_info.get("contract")
-                    or token_info.get("contract_address")
-                )
+            # ── WAX tokens: resolve the actual pool and its token side ───
+            elif blockchain == 'wax':
+                contract = token_info.get('contract') or token_info.get('contract_address')
+                slug, _ = wax_token_ids(symbol, contract, ALCOR_ONLY_TOKENS)
                 if not slug:
-                    await loading.edit(content=None, embed=error_embed(
-                        "Alcor Slug Not Found",
-                        f"⚠️ Couldn't find the Alcor slug for **{symbol}**.\n"
-                        f"Add `'{symbol}': 'symbol-contract'` to `ALCOR_ONLY_TOKENS`."
-                    ))
+                    await loading.edit(content=None, embed=error_embed('Token market unavailable',
+                        f'No verified market is configured for **{symbol}**. Check /supported.'), attachments=[], view=view)
                     return
-
-                # Price from /api/v2/tokens/{slug}
-                tdata = await alcor_token_info(session, slug)
-                if not tdata:
-                    await loading.edit(content=None, embed=error_embed("No Alcor Data", f"❌ No Alcor data for **{symbol}** (`{slug}`)."))
-                    return
-
-                current_price = float(tdata.get("usd_price") or 0)
-                change_24h    = float(tdata.get("change24")  or 0)
-                volume_24h    = float(tdata.get("volume24")  or 0)
-
-                # ticker_id + numeric market ID from /api/markets (v1)
-                contract_name = slug.split("-", 1)[1] if "-" in slug else ""
-                alcor_market = await _get_alcor_market(session, symbol, contract_name)
-                ticker_id = alcor_market.get("ticker_id") if alcor_market else None
-                market_id = alcor_market.get("id") if alcor_market else None
-
-                # Chart: Alcor's real spot-orderbook endpoint first, GeckoTerminal fallback
-                if ticker_id or market_id:
-                    timestamps, prices_hist, chart_source = await alcor_chart_with_fallback(session, ticker_id, market_id)
+                contract = slug.split('-', 1)[1]
+                series = await wax_chart(session, symbol, contract, ALCOR_ONLY_TOKENS, hours)
+                if series:
+                    timestamps, prices_hist = series['timestamps'], series['prices']
+                    chart_source, chart_currency = series['source'], series['currency']
+                    current_price = series['price'] or prices_hist[-1]
+                    change_24h = series['change24']
+                    volume_24h = series['volume']
+                    pair_url, market_name, price_time = series['url'], series['market'], series['price_time']
+                    if not series['price']:
+                        price_time = int(timestamps[-1] / 1000)
+                    dex_name, chain = 'GeckoTerminal', 'WAX'
                 else:
-                    logger.warning(f"[{symbol}] market not found in Alcor v1")
-
-                dex_name = "ALCOR"
-                chain    = "WAX"
-                if ticker_id:
-                    pair_url = f"https://alcor.exchange/v/wax/spot/{ticker_id}"
-                else:
-                    sym_part = slug.split("-")[0].upper()
-                    pair_url = f"https://alcor.exchange/trade/{sym_part}_WAX"
+                    tdata = await alcor_token_info(session, slug)
+                    if tdata:
+                        current_price = positive_price(tdata.get('usd_price'))
+                        change_24h = tdata.get('change24')
+                        volume_24h = positive_price(tdata.get('volume24'))
+                        price_time = int(time.time())
+                    market = await _get_alcor_market(session, symbol, contract) if tdata else None
+                    ticker_id = market.get('ticker_id') if market else None
+                    if ticker_id:
+                        timestamps, prices_hist, chart_source = await alcor_chart_with_fallback(session, ticker_id, None, hours=hours)
+                        chart_currency = 'WAX'
+                        pair_url = 'https://alcor.exchange/v/wax/spot/' + quote(ticker_id, safe='')
+                        market_name = symbol + ' / WAX'
+                    else:
+                        pair_url = 'https://alcor.exchange'
+                    dex_name, chain = 'Alcor', 'WAX'
 
             # ── EVM (ETH / BNB / MATIC) ──────────────────────────────────────
             else:
@@ -491,56 +523,100 @@ class PriceTracker(commands.Cog):
                     await loading.edit(content=None, embed=error_embed(
                         "CoinGecko ID Not Found",
                         f"⚠️ Couldn't find a CoinGecko ID for **{symbol}**.\n"
-                        f"Add `'{symbol}': 'coingecko-id'` to `COINGECKO_EVM_TOKENS`."
-                    ))
+                        "Check the token symbol with /supported or contact support."
+                    ), attachments=[], view=view)
                     return
 
                 current_price, change_24h = await cg_price_and_change(session, cg_id)
-                timestamps, prices_hist   = await cg_chart(session, cg_id)
+                price_time = int(time.time())
+                timestamps, prices_hist   = await cg_chart(session, cg_id, days=7 if hours == 168 else 1)
                 dex_name = "COINGECKO"
                 chain    = blockchain.upper()
                 pair_url = f"https://www.coingecko.com/en/coins/{cg_id}"
                 chart_source = "coingecko.com"
 
+        period_label = {1: '1h', 24: '24h', 168: '7d'}[hours]
+        timestamps, prices_hist = clean_points(timestamps, prices_hist, hours)
+        period_change = (prices_hist[-1] / prices_hist[0] - 1) * 100 if len(prices_hist) >= 2 else 0
+        currency = chart_currency
+        current_price, volume_24h = positive_price(current_price), positive_price(volume_24h)
+        snapshot = self.last_display_prices.get(identity)
+        stale = False
+        if current_price and price_time is not None:
+            if snapshot is None or snapshot[1] <= price_time:
+                self.last_display_prices[identity] = (current_price, price_time, dex_name, pair_url)
+        else:
+            change_24h = None
+            price_time = None
+            if snapshot and 0 <= time.time() - snapshot[1] <= 6 * 3600:
+                current_price, price_time, dex_name, pair_url = snapshot
+                stale = True
+            elif chart_source is None and blockchain == "wax":
+                await loading.edit(content=None, embed=error_embed('Market data unavailable',
+                    f'Price history for **{symbol}** is temporarily unavailable. Try again later.'), attachments=[], view=view)
+                return
+        try:
+            change_24h = float(change_24h)
+            if not math.isfinite(change_24h):
+                change_24h = None
+        except (TypeError, ValueError, OverflowError):
+            change_24h = None
+
         # ── Embed ─────────────────────────────────────────────────────────────
-        color = COLORS["green"] if change_24h >= 0 else COLORS["red"]
-        title = f"{emoji} {symbol} / WAX" if (blockchain == "wax" and symbol not in COINGECKO_WAX_TOKENS) else f"{emoji} {symbol}"
+        color = COLORS["neutral"] if change_24h is None else COLORS["green"] if change_24h >= 0 else COLORS["red"]
+        title = f"{emoji} {symbol}"
 
         embed = discord.Embed(title=title, color=color, timestamp=datetime.now(timezone.utc))
         embed.url = pair_url
 
-        arrow = "▲" if change_24h > 0 else ("▼" if change_24h < 0 else "—")
-        embed.add_field(name="💵 Price",      value=fmt_price(current_price),          inline=True)
-        embed.add_field(name="📊 24h Change", value=f"{arrow} {fmt_change(change_24h)}", inline=True)
+        arrow = "▲" if change_24h and change_24h > 0 else ("▼" if change_24h and change_24h < 0 else "—")
+        embed.add_field(name="💵 Price",      value=fmt_price(current_price) if current_price > 0 else "Unavailable",          inline=True)
+        embed.add_field(name="📊 24h Change", value=f"{arrow} {fmt_change(change_24h)}" if change_24h is not None else "Unavailable", inline=True)
         embed.add_field(name="🔁 Source",     value=dex_name,                          inline=True)
         embed.add_field(name="⛓️ Chain",      value=chain,                             inline=True)
         if volume_24h:
             embed.add_field(name="💹 24h Volume", value=f"${volume_24h:,.4f}", inline=True)
-        embed.set_footer(text="DTEMPEST Price Tracker  •  Alcor Exchange + CoinGecko + GeckoTerminal")
+        embed.add_field(name='Selected period', value=period_label, inline=True)
+        embed.add_field(name='Chart source', value=chart_source or 'Unavailable', inline=True)
+        embed.add_field(name='Price fetched', value=f'<t:{price_time}:R>' if price_time else 'Unavailable', inline=True)
+        if stale:
+            embed.add_field(name='Market status', value='Live quote unavailable · Showing the last known price.', inline=False)
+        if market_name:
+            embed.add_field(name='Chart market', value=f'[{discord.utils.escape_markdown(market_name)}]({pair_url})', inline=False)
+        if timestamps:
+            embed.add_field(name='Chart data through', value=f'<t:{int(timestamps[-1] / 1000)}:f>', inline=False)
+        embed.set_footer(text='DCORE · NOVODIGITAL · Historical data may be sparse for low-activity markets')
 
         # ── Chart PNG ─────────────────────────────────────────────────────────
         chart_buf = None
 
         if timestamps and prices_hist and len(timestamps) >= 2:
-            chart_buf = build_chart_png(timestamps, prices_hist, symbol, current_price, change_24h, chart_source or "alcor.exchange")
+            async with self.chart_lock:
+                chart_buf = await asyncio.to_thread(build_chart_png, timestamps, prices_hist, symbol,
+                    prices_hist[-1], period_change, chart_source or dex_name, period_label, currency)
 
         if chart_buf:
-            fname = f"{symbol.lower()}_chart.png"
+            fname = f"{symbol.lower()}_{period_label}_chart.png"
             embed.set_image(url=f"attachment://{fname}")
-            await loading.edit(content=None, embed=embed, attachments=[discord.File(chart_buf, filename=fname)])
+            try:
+                await loading.edit(content=None, embed=embed, attachments=[discord.File(chart_buf, filename=fname,
+                    description=f'{symbol} historical price chart · {period_label} · {currency}')], view=view)
+            except discord.Forbidden:
+                embed.set_image(url=None)
+                embed.add_field(name='Chart image could not be attached', value='Ask a server administrator to enable Attach Files and Embed Links for DCORE in this channel.', inline=False)
+                await loading.edit(content=None, embed=embed, attachments=[], view=view)
         else:
             embed.add_field(
                 name="⚠️ Chart",
-                value="No historical data available for this pair on Alcor or GeckoTerminal." if dex_name == "ALCOR"
-                      else "No CoinGecko chart data available for this token.",
+                value="The historical data is available, but the chart image could not be generated. Open the market link or try again later." if len(timestamps) >= 2 else "No recorded price history is available for this selected period. Try another period or refresh later.",
                 inline=False,
             )
-            await loading.edit(content=None, embed=embed, attachments=[])
+            await loading.edit(content=None, embed=embed, attachments=[], view=view)
 
     # ──────────────────────────────────────────────────────────────
     # /compare
     # ──────────────────────────────────────────────────────────────
-    @commands.hybrid_command(name="compare", description="Compare prices of all configured tokens")
+    @commands.command(name="compare", description="Compare prices of all configured tokens")
     async def compare_prices(self, ctx: commands.Context):
         await ctx.defer()
 
@@ -558,38 +634,85 @@ class PriceTracker(commands.Cog):
         )
 
         timeout = aiohttp.ClientTimeout(total=20)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            for tok in self.tokens:
-                sym        = tok["symbol"].upper()
-                tok_emoji  = tok.get("emoji", "🪙")
-                blockchain = tok.get("blockchain", "wax").lower()
-                price = change_24h = 0.0
+        with interactive_reads():
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                for tok in self.tokens:
+                    sym        = tok["symbol"].upper()
+                    tok_emoji  = tok.get("emoji", "🪙")
+                    blockchain = tok.get("blockchain", "wax").lower()
+                    price = change_24h = 0.0
 
-                if blockchain == "wax" and sym in COINGECKO_WAX_TOKENS:
-                    price, change_24h = await cg_price_and_change(session, COINGECKO_WAX_TOKENS[sym])
+                    if blockchain == "wax" and sym in COINGECKO_WAX_TOKENS:
+                        price, change_24h = await cg_price_and_change(session, COINGECKO_WAX_TOKENS[sym])
 
-                elif blockchain == "wax":
-                    slug = ALCOR_ONLY_TOKENS.get(sym) or tok.get("contract") or tok.get("contract_address")
-                    if slug:
-                        tdata = await alcor_token_info(session, slug)
-                        if tdata:
-                            price      = float(tdata.get("usd_price") or 0)
-                            change_24h = float(tdata.get("change24")  or 0)
+                    elif blockchain == "wax":
+                        slug = ALCOR_ONLY_TOKENS.get(sym) or tok.get("contract") or tok.get("contract_address")
+                        if slug:
+                            tdata = await alcor_token_info(session, slug)
+                            if tdata:
+                                price      = float(tdata.get("usd_price") or 0)
+                                change_24h = float(tdata.get("change24")  or 0)
 
-                else:
-                    cg_id = COINGECKO_EVM_TOKENS.get(sym) or tok.get("coingecko_id")
-                    if cg_id:
-                        price, change_24h = await cg_price_and_change(session, cg_id)
+                    else:
+                        cg_id = COINGECKO_EVM_TOKENS.get(sym) or tok.get("coingecko_id")
+                        if cg_id:
+                            price, change_24h = await cg_price_and_change(session, cg_id)
 
-                arrow = "🟢" if change_24h > 0 else ("🔴" if change_24h < 0 else "⚪")
-                embed.add_field(
-                    name  = f"{tok_emoji} {sym}",
-                    value = f"`{fmt_price(price) if price else 'N/A'}`\n{arrow} `{fmt_change(change_24h)}`",
-                    inline= True,
-                )
+                    arrow = "🟢" if change_24h > 0 else ("🔴" if change_24h < 0 else "⚪")
+                    embed.add_field(
+                        name  = f"{tok_emoji} {sym}",
+                        value = f"`{fmt_price(price) if price else 'N/A'}`\n{arrow} `{fmt_change(change_24h)}`",
+                        inline= True,
+                    )
 
         embed.set_footer(text=f"Total: {len(self.tokens)} tokens  •  Alcor + CoinGecko")
         await loading.edit(content=None, embed=embed)
+
+
+class PricePeriodView(discord.ui.View):
+    def __init__(self, cog, token_info, owner_id, hours):
+        super().__init__(timeout=600)
+        self.cog, self.token_info, self.owner_id = cog, token_info, owner_id
+        self.busy = False
+        for label, period in [('1h', 1), ('24h', 24), ('7d', 168)]:
+            button = discord.ui.Button(label=label, style=discord.ButtonStyle.primary if period == hours else discord.ButtonStyle.secondary,
+                                       disabled=period == hours)
+            async def choose(interaction, selected=period):
+                if interaction.user.id != self.owner_id:
+                    await interaction.response.send_message('Use /price to open your own chart controls.', ephemeral=True)
+                    return
+                if self.busy:
+                    await interaction.response.send_message('The chart is already loading. Please wait.', ephemeral=True)
+                    return
+                self.busy = True
+                await interaction.response.defer()
+                try:
+                    with interactive_reads():
+                        await self.cog.render_period(interaction.message, self.token_info, selected, self.owner_id)
+                finally:
+                    self.busy = False
+            button.callback = choose
+            self.add_item(button)
+        if getattr(cog, 'alerts', None):
+            create = discord.ui.Button(label='Create alert', row=1, style=discord.ButtonStyle.success)
+            async def create_alert(interaction):
+                if interaction.user.id != self.owner_id:
+                    await interaction.response.send_message('Use /price to create your own alert.', ephemeral=True)
+                    return
+                if not any(item == self.token_info for item in self.cog.tokens):
+                    await interaction.response.send_message('Alerts require a configured token from /supported.', ephemeral=True)
+                    return
+                await interaction.response.send_modal(AlertModal(self.cog.alerts, self.owner_id, self.token_info))
+            create.callback = create_alert
+            self.add_item(create)
+            manage = discord.ui.Button(label='My alerts', row=1)
+            async def manage_alerts(interaction):
+                if interaction.user.id != self.owner_id:
+                    await interaction.response.send_message('Use /price to manage your own alerts.', ephemeral=True)
+                    return
+                await show_alerts(self.cog.alerts, interaction)
+            manage.callback = manage_alerts
+            self.add_item(manage)
 
 
 async def setup(bot: commands.Bot):

@@ -251,7 +251,7 @@ export default function Home() {
             <div style={{ fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.8 }}>
               <p>Use <code className="inline-code">/mine</code> every hour to earn token rewards. Each mine earns blocks and XP toward your next level.</p>
               <p style={{ marginTop: 12 }}>Build your <strong style={{ color: 'var(--orange)' }}>streak</strong> by mining daily — the longer your streak, the bigger your XP multiplier (up to 2x at 365 days).</p>
-              <p style={{ marginTop: 12 }}>Purchase <strong style={{ color: 'var(--cyan)' }}>upgrades</strong> like Mining Efficiency, Speed, Luck, XP Boost and Auto Miner to maximize your earnings.</p>
+              <p style={{ marginTop: 12 }}>Use <code className="inline-code">/mine_upgrades</code> to upgrade your GPU, CPU, RAM and cooling with NOVO.</p>
               <p style={{ marginTop: 12 }}>Trigger rare <strong style={{ color: 'var(--magenta)' }}>Overclock</strong> events (3% chance) to gain 3 instant mining charges with no cooldown.</p>
             </div>
           </div>

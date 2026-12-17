@@ -7,8 +7,10 @@ import ssl
 import certifi
 import logging
 import re
+from decimal import Decimal, InvalidOperation
 
 from tools.embeds import NFT_COLOR, error_embed
+from tools.provider_access import interactive_reads, provider_request
 
 log = logging.getLogger("floor")
 
@@ -21,8 +23,44 @@ ATOMIC_API_HOSTS = [
     "https://aa-api-wax-mainnet-1.eu.aws.pink.gg",
 ]
 
-# WAX account/collection names: 1-12 chars, lowercase a-z and digits 1-5 only.
-COLLECTION_NAME_RE = re.compile(r"^[a-z1-5]{1,12}$")
+COLLECTION_NAME_RE = re.compile(r"[a-z1-5.]{1,12}")
+TOKEN_SYMBOL_RE = re.compile(r"[A-Z]{1,7}")
+DEPTH_PERCENT = 10
+DEPTH_SCAN_LIMIT = 100
+
+
+def listing_depth(sales, token):
+    prices = []
+    seen = set()
+    for sale in sales:
+        try:
+            price = sale["price"]
+            raw_amount = str(price["amount"])
+            if not re.fullmatch(r"[0-9]{1,20}", raw_amount):
+                continue
+            amount = int(raw_amount)
+            precision = int(price["token_precision"])
+            sale_id = str(sale.get("sale_id") or "")
+            assets = sale.get("assets")
+            if (price["token_symbol"] != token or amount < 0 or not 0 <= precision <= 18
+                    or (assets is not None and len(assets) != 1) or (sale_id and sale_id in seen)):
+                continue
+            prices.append(Decimal(amount).scaleb(-precision))
+            if sale_id:
+                seen.add(sale_id)
+        except (AttributeError, TypeError, KeyError, ValueError, InvalidOperation):
+            continue
+    if not prices:
+        return None
+    prices.sort()
+    ceiling = prices[0] * (Decimal(100 + DEPTH_PERCENT) / 100)
+    near_floor = sum(price <= ceiling for price in prices)
+    bounded = near_floor == len(prices) and len(sales) >= DEPTH_SCAN_LIMIT
+    return prices[:5], near_floor, ceiling, bounded
+
+
+def format_market_amount(amount):
+    return format(amount.normalize(), ",f")
 
 
 class Floor(commands.Cog):
@@ -30,42 +68,57 @@ class Floor(commands.Cog):
         self.bot = bot
 
     async def _get_json(self, path, params):
+        missing = 0
         for host in ATOMIC_API_HOSTS:
             url = f"{host}{path}"
             try:
                 async with aiohttp.ClientSession() as session:
-                    async with session.get(
-                        url, params=params, ssl=ssl_context,
+                    async with provider_request(
+                        session, 'get', url, params=params, ssl=ssl_context,
                         timeout=aiohttp.ClientTimeout(total=8)
                     ) as resp:
+                        if resp.status == 404:
+                            missing += 1
                         if resp.status != 200:
                             continue
                         data = await resp.json()
-                        if data.get("success"):
+                        if data.get("success") and "data" in data:
                             return data
             except Exception as e:
                 log.warning(f"AtomicAssets API host {host} failed: {e}")
                 continue
-        return None
+        if missing == len(ATOMIC_API_HOSTS):
+            return None
+        raise RuntimeError("AtomicAssets API unavailable")
 
     @commands.hybrid_command(
         name="floor",
         description="Check the floor price of a WAX NFT collection"
     )
-    @app_commands.describe(collection="WAX collection name (e.g. kushkingnfts)")
-    async def floor(self, ctx: commands.Context, collection: str):
+    @app_commands.describe(collection="WAX collection name, such as novopangeaio",
+                           token="Listing currency, such as WAX (default)")
+    async def floor(self, ctx: commands.Context, collection: str, token: str = "WAX"):
         collection = collection.strip().lower()
+        token = token.strip().upper()
 
-        if not COLLECTION_NAME_RE.match(collection):
+        if not COLLECTION_NAME_RE.fullmatch(collection):
             await ctx.send(embed=error_embed(
                 "Invalid Collection Name",
-                "WAX collection names are 1-12 characters, using only lowercase letters `a-z` and digits `1-5`."
+                "WAX collection names are 1–12 characters using lowercase letters, digits `1–5`, or periods."
             ), ephemeral=True)
+            return
+        if not TOKEN_SYMBOL_RE.fullmatch(token):
+            await ctx.send(embed=error_embed("Invalid Listing Currency", "Enter a ticker such as WAX."), ephemeral=True)
             return
 
         await ctx.defer()
 
-        col_data = await self._get_json(f"/atomicassets/v1/collections/{collection}", {})
+        try:
+            with interactive_reads():
+                col_data = await self._get_json(f"/atomicassets/v1/collections/{collection}", {})
+        except RuntimeError:
+            await ctx.send(embed=error_embed("Service Unavailable", "Try again in a moment."))
+            return
         if not col_data:
             await ctx.send(embed=error_embed(
                 "Collection Not Found",
@@ -78,14 +131,22 @@ class Floor(commands.Cog):
         img_hash = col.get("img")
         logo_url = f"https://ipfs.io/ipfs/{img_hash}" if img_hash else None
 
-        sales_data = await self._get_json("/atomicmarket/v2/sales", {
-            "collection_name": collection,
-            "state": 1,
-            "sort": "price",
-            "order": "asc",
-            "limit": 1,
-        })
-        sales = sales_data.get("data") if sales_data else None
+        try:
+            with interactive_reads():
+                sales_data = await self._get_json("/atomicmarket/v2/sales", {
+                    "collection_name": collection, "state": 1, "sort": "price", "order": "asc",
+                    "limit": DEPTH_SCAN_LIMIT, "symbol": token, "min_assets": 1, "max_assets": 1,
+                })
+        except RuntimeError:
+            sales_data = None
+        if sales_data is None:
+            await ctx.send(embed=error_embed("Market Unavailable", "Try again in a moment."))
+            return
+        sales = sales_data.get("data")
+        if not isinstance(sales, list):
+            await ctx.send(embed=error_embed("Market Unavailable", "The market returned an invalid response. Try again later."))
+            return
+        depth = listing_depth(sales, token)
 
         embed = discord.Embed(title=f"📊 {display_name} — Floor Price", color=NFT_COLOR)
         if logo_url:
@@ -93,18 +154,23 @@ class Floor(commands.Cog):
 
         market_url = f"https://wax.atomichub.io/market?collection_name={collection}&order=asc&sort=price&state=1"
 
-        if sales:
-            price = sales[0]["price"]
-            amount = int(price["amount"]) / (10 ** int(price["token_precision"]))
-            symbol = price["token_symbol"]
-            embed.add_field(name="💰 Current Floor", value=f"**{amount:,.4f} {symbol}**", inline=False)
+        if depth:
+            prices, count, ceiling, bounded = depth
+            embed.add_field(name="💰 Current Floor", value=f"**{format_market_amount(prices[0])} {token}**", inline=False)
+            near = f"At least {count}" if bounded else str(count)
+            embed.add_field(name="Market depth", value=f"**{near}** single-NFT listing(s) within {DEPTH_PERCENT}% of the floor "
+                            f"(up to {format_market_amount(ceiling)} {token}).", inline=False)
+            cheapest = " + ".join(format_market_amount(price) for price in prices)
+            embed.add_field(name=f"Cheapest {len(prices)} listing(s)",
+                            value=f"{cheapest} {token}\n**Total {format_market_amount(sum(prices))} {token}**",
+                            inline=False)
             embed.add_field(name="🔗 Collection", value=f"`{collection}`", inline=True)
             embed.add_field(name="🛒 Marketplace", value=f"[View on AtomicHub]({market_url})", inline=True)
         else:
-            embed.description = "No active listings found for this collection right now."
+            embed.description = f"No single-NFT listings priced in {token} were returned for this collection."
             embed.add_field(name="🛒 Marketplace", value=f"[Check AtomicHub]({market_url})", inline=False)
 
-        embed.set_footer(text="Data from AtomicAssets / AtomicMarket API")
+        embed.set_footer(text=f"AtomicMarket · Up to {DEPTH_SCAN_LIMIT} cheapest single-NFT listings checked")
         await ctx.send(embed=embed)
 
 

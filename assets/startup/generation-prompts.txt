@@ -1,0 +1,6 @@
+DCORE startup illustration — generated with imagegen
+
+Create a premium panoramic 2.5:1 sci-fi illustration background for the DCORE Discord bot startup notification. Match the reference mascot exactly: purple metallic armored robot, tall sharp helmet fins, dark silver face, cyan luminous eyes, D emblem on chest. Right 40%: heroic friendly robot in a futuristic server control room, one hand activating a bright cyan holographic power ring, intricate purple and cyan server racks and flowing neon circuitry, green activation lights, impressive polished 3D game cinematic quality. Left 58% almost empty very dark midnight navy, calm for dynamic text and statistics to be drawn later. Detailed angular cyan-violet HUD frame around outer edge, restrained gold accents, dramatic lighting. Rich visually impressive composition, not minimalist. No text, numbers, labels, watermarks or logos except D on robot chest. Full rectangular illustration, not a mockup.
+
+Reference: dashboard/public/logo.png. Original preserved in source/background.png.
+Production background: startup-background.jpg, resized to 1200 x 480.

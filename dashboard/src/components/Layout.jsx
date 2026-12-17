@@ -1,18 +1,40 @@
 import { useState, useRef, useEffect } from 'react'
-import { NavLink, Outlet } from 'react-router-dom'
-import { DISCORD_INVITE, SUPPORT_SERVER, TOPGG_URL } from '../data/config'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { DISCORD_INVITE, PARENT_BRAND, SUPPORT_SERVER, TOPGG_URL } from '../data/config'
 import { useAuth } from '../hooks/AuthContext'
 import { useDtemPrice } from '../hooks/useDtemPrice'
 import { ConnectWalletButton } from './WalletConnectModal'
 
-const PUBLIC_NAV = [
-  { to: '/', icon: 'fas fa-home', label: 'Home' },
-  { to: '/commands', icon: 'fas fa-terminal', label: 'Commands' },
-  { to: '/mining', icon: 'fas fa-hammer', label: 'Mining' },
-  { to: '/nfts', icon: 'fas fa-images', label: 'NFTs' },
-  { to: '/explore', icon: 'fas fa-cubes', label: 'Explorer' },
-  { to: '/leaderboards', icon: 'fas fa-trophy', label: 'Boards' },
+const NAV_GROUPS = [
+  { label: 'Account', icon: 'fa-wallet', items: [
+    { to: '/dashboard', label: 'Overview', icon: 'fa-chart-pie' },
+    { to: '/dashboard#wallet', label: 'Wallet', icon: 'fa-wallet' },
+    { to: '/dashboard#activity', label: 'Activity', icon: 'fa-clock' },
+  ] },
+  { label: 'NFTs', icon: 'fa-images', items: [
+    { to: '/nfts', label: 'Inventory', icon: 'fa-images' },
+    { to: '/nfts#stores', label: 'Stores', icon: 'fa-store' },
+    { to: '/nfts#raffles', label: 'Raffles', icon: 'fa-ticket' },
+  ] },
+  { label: 'Community', icon: 'fa-users', items: [
+    { to: '/commands', label: 'Commands', icon: 'fa-terminal' },
+    { to: '/server-settings', label: 'Server settings', icon: 'fa-sliders' },
+    { to: '/support', label: 'Support', icon: 'fa-life-ring' },
+    { to: '/status', label: 'Status', icon: 'fa-signal' },
+    { to: '/mining', label: 'Mining', icon: 'fa-hammer' },
+    { to: '/leaderboards', label: 'Leaderboards', icon: 'fa-trophy' },
+  ] },
 ]
+
+function TaskLink({ item, location, onClick, section = false }) {
+  const active = section ? item.to.split('#')[0] === location.pathname : item.to === location.pathname + location.hash
+  return (
+    <Link to={item.to} className={`task-link${active ? ' active' : ''}`}
+      aria-current={active ? (location.hash && !section ? 'location' : 'page') : undefined} onClick={onClick}>
+      <i className={`fas ${item.icon}`} aria-hidden="true" /><span>{item.label}</span>
+    </Link>
+  )
+}
 
 const AUTH_NAV = [
   { to: '/embed-builder', icon: 'fas fa-edit', label: 'Embed Builder' },
@@ -111,9 +133,6 @@ function MobileAuthButton({ onClose }) {
   const u = user?.user || {}
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8, borderTop: '1px solid #0d1a2d', paddingTop: 12 }}>
-      <NavLink to="/dashboard" className="nav-link" onClick={onClose}>
-        <i className="fas fa-wallet"></i> My Wallet
-      </NavLink>
       <NavLink to="/server-settings" className="nav-link" onClick={onClose}>
         <i className="fas fa-gear"></i> Server Settings
       </NavLink>
@@ -129,7 +148,10 @@ export default function Layout() {
   const { user, loading } = useAuth()
   const uid = Number(user?.user?.id)
   const isAdmin = user?.is_admin === true || FALLBACK_ADMIN_IDS.includes(uid)
-  const navItems = [...PUBLIC_NAV]
+  const location = useLocation()
+  const desktopNav = useRef(null)
+  const mobileToggle = useRef(null)
+  const mobileDrawer = useRef(null)
   const toolsItems = isAdmin && !loading ? [...AUTH_NAV, ...ADMIN_NAV] : []
   const year = new Date().getFullYear()
   const { price: dtemPrice, change24: dtemChange } = useDtemPrice()
@@ -140,9 +162,13 @@ export default function Layout() {
     if (!mobileOpen) return undefined
     const previousOverflow = document.body.style.overflow
     const closeOnEscape = event => {
-      if (event.key === 'Escape') setMobileOpen(false)
+      if (event.key === 'Escape') {
+        setMobileOpen(false)
+        mobileToggle.current?.focus()
+      }
     }
     document.body.style.overflow = 'hidden'
+    mobileDrawer.current?.focus()
     document.addEventListener('keydown', closeOnEscape)
     return () => {
       document.body.style.overflow = previousOverflow
@@ -152,11 +178,41 @@ export default function Layout() {
 
   useEffect(() => {
     const closeOnDesktop = () => {
-      if (window.innerWidth > 1024) setMobileOpen(false)
+      if (window.innerWidth > 1080) setMobileOpen(false)
     }
     window.addEventListener('resize', closeOnDesktop)
     return () => window.removeEventListener('resize', closeOnDesktop)
   }, [])
+
+  useEffect(() => {
+    const close = event => {
+      if (!desktopNav.current?.contains(event.target)) {
+        desktopNav.current?.querySelectorAll('details[open]').forEach(item => { item.open = false })
+      }
+    }
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [])
+
+  useEffect(() => {
+    const id = location.hash.slice(1)
+    if (!id) {
+      window.scrollTo(0, 0)
+      return
+    }
+    const scrollToSection = () => {
+      const section = document.getElementById(id)
+      if (!section) return false
+      section.scrollIntoView({ block: 'start' })
+      return true
+    }
+    if (scrollToSection()) return
+    const observer = new MutationObserver(() => {
+      if (scrollToSection()) observer.disconnect()
+    })
+    observer.observe(document.querySelector('main.page-content'), { childList: true, subtree: true })
+    return () => observer.disconnect()
+  }, [location.key, location.hash])
 
   return (
     <>
@@ -173,15 +229,29 @@ export default function Layout() {
           <img src="/logo.png" alt="DCORE" className="logo-img" />
           <div className="logo-text">
             <span className="logo-title">DCORE</span>
-            <span className="logo-sub">DTEMPEST BOT</span>
+            <span className="logo-sub">{PARENT_BRAND}</span>
           </div>
         </a>
           </div>
-        <nav className="header-nav">
-          {navItems.map(n => (
-            <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`} onClick={() => setMobileOpen(false)}>
-              <i className={n.icon}></i> {n.label}
-            </NavLink>
+        <nav ref={desktopNav} className="header-nav task-nav" aria-label="Main navigation">
+          {NAV_GROUPS.map(group => (
+            <details key={group.label} name="dcore-navigation" className="task-nav-group"
+              onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && event.currentTarget.open) {
+                  event.currentTarget.open = false
+                  event.currentTarget.querySelector('summary').focus()
+                }
+              }}>
+              <summary className={group.items.some(item => item.to.split('#')[0] === location.pathname) ? 'active' : undefined}>
+                <i className={`fas ${group.icon}`} aria-hidden="true" /> {group.label}
+                <i className="fas fa-chevron-down task-chevron" aria-hidden="true" />
+              </summary>
+              <div className="task-dropdown">
+                {group.items.map(item => <TaskLink key={item.to} item={item} location={location}
+                  onClick={event => { event.currentTarget.closest('details').open = false }} />)}
+              </div>
+            </details>
           ))}
         </nav>
         <div className="header-right">
@@ -195,16 +265,6 @@ export default function Layout() {
             </div>
           )}
           <UserMenu toolsItems={toolsItems} />
-          <button
-            type="button"
-            className={`mobile-menu${mobileOpen ? ' active' : ''}`}
-            onClick={() => setMobileOpen(open => !open)}
-            aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
-            aria-expanded={mobileOpen}
-            aria-controls="mobile-navigation"
-          >
-            <i className={`fas ${mobileOpen ? 'fa-xmark' : 'fa-bars'}`}></i>
-          </button>
         </div>
         </div>
       </header>
@@ -216,37 +276,24 @@ export default function Layout() {
         aria-label="Close navigation menu"
         tabIndex={mobileOpen ? 0 : -1}
       />
-      <nav id="mobile-navigation" className={`mobile-nav${mobileOpen ? ' open' : ''}`} aria-label="Mobile navigation" aria-hidden={!mobileOpen}>
-        <div className="mobile-nav-head">
-          <div>
-            <span className="mobile-nav-kicker">DCORE // NAVIGATION</span>
-            <strong>COMMAND MENU</strong>
-          </div>
-          <span className="mobile-nav-status"><i /> ONLINE</span>
-        </div>
+      <nav ref={mobileDrawer} tabIndex={-1} id="mobile-navigation"
+        className={`mobile-nav${mobileOpen ? ' open' : ''}`} aria-label="More navigation" hidden={!mobileOpen}>
+        <div className="mobile-nav-head"><strong>Explore DCORE</strong></div>
         <div className="mobile-nav-links">
-          {navItems.map((n, index) => (
-            <NavLink key={n.to} to={n.to} end={n.to === '/'} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`} onClick={() => setMobileOpen(false)}>
-              <span className="mobile-nav-index">{String(index + 1).padStart(2, '0')}</span>
-              <i className={n.icon}></i>
-              <span>{n.label}</span>
-              <i className="fas fa-chevron-right mobile-nav-arrow"></i>
-            </NavLink>
+          {NAV_GROUPS.map(group => (
+            <section className="mobile-task-group" key={group.label} aria-label={group.label}>
+              <h2>{group.label}</h2>
+              {group.items.map(item => <TaskLink key={item.to} item={item} location={location}
+                onClick={() => setMobileOpen(false)} />)}
+            </section>
           ))}
-          {toolsItems.map((n, tindex) => (
-            <NavLink key={n.to} to={n.to} className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`} onClick={() => setMobileOpen(false)}>
-              <span className="mobile-nav-index">{String(navItems.length + tindex + 1).padStart(2, '0')}</span>
-              <i className={n.icon}></i>
-              <span>{n.label}</span>
-              <i className="fas fa-chevron-right mobile-nav-arrow"></i>
-            </NavLink>
-          ))}
-          <NavLink to="/dashboard" className={({ isActive }) => `nav-link${isActive ? ' active' : ''}`} onClick={() => setMobileOpen(false)}>
-            <span className="mobile-nav-index">{String(navItems.length + toolsItems.length + 1).padStart(2, '0')}</span>
-            <i className="fas fa-wallet"></i>
-            <span>My Wallet</span>
-            <i className="fas fa-chevron-right mobile-nav-arrow"></i>
-          </NavLink>
+          {toolsItems.length > 0 && (
+            <section className="mobile-task-group" aria-label="Tools">
+              <h2>Tools</h2>
+              {toolsItems.map(item => <TaskLink key={item.to} item={{ ...item, icon: item.icon.replace('fas ', '') }}
+                location={location} onClick={() => setMobileOpen(false)} />)}
+            </section>
+          )}
         </div>
         <div className="mobile-nav-actions">
           <MobileAuthButton onClose={() => setMobileOpen(false)} />
@@ -254,6 +301,16 @@ export default function Layout() {
             <i className="fab fa-discord"></i> Add to Server
           </a>
         </div>
+      </nav>
+
+      <nav className="mobile-quick-nav" aria-label="Quick navigation">
+        <TaskLink item={{ to: '/', icon: 'fa-home', label: 'Home' }} location={location} onClick={() => setMobileOpen(false)} />
+        <TaskLink item={{ to: '/dashboard#wallet', icon: 'fa-wallet', label: 'Wallet' }} location={location} section onClick={() => setMobileOpen(false)} />
+        <TaskLink item={{ to: '/nfts', icon: 'fa-images', label: 'NFTs' }} location={location} section onClick={() => setMobileOpen(false)} />
+        <button type="button" ref={mobileToggle} className="task-link" aria-expanded={mobileOpen}
+          aria-controls="mobile-navigation" onClick={() => setMobileOpen(open => !open)}>
+          <i className={`fas ${mobileOpen ? 'fa-xmark' : 'fa-ellipsis'}`} aria-hidden="true" /><span>More</span>
+        </button>
       </nav>
 
       <main className="page-content">
@@ -267,8 +324,8 @@ export default function Layout() {
       <footer className="main-footer">
         <div className="footer-inner">
         <div className="footer-brand">
-          <img src="/logo.png" alt="DTEMPEST" className="logo-img small" />
-          <span>DTEMPEST v2.1</span>
+          <img src="/logo.png" alt="" className="logo-img small" />
+          <span>DCORE · Part of {PARENT_BRAND}</span>
         </div>
             <div className="footer-links">
                 <a href={DISCORD_INVITE} target="_blank" rel="noopener"><i className="fab fa-discord"></i> Discord</a>
@@ -277,6 +334,8 @@ export default function Layout() {
                 <NavLink to="/changelog"><i className="fas fa-clipboard-list"></i> Changelog</NavLink>
                 <NavLink to="/scammers"><i className="fas fa-flag"></i> Scam Alerts</NavLink>
                 <NavLink to="/support"><i className="fas fa-life-ring"></i> Support</NavLink>
+                <a href={SUPPORT_SERVER} target="_blank" rel="noopener noreferrer">NovoPangea Discord</a>
+                <NavLink to="/status"><i className="fas fa-signal"></i> Status</NavLink>
                 <NavLink to="/terms"><i className="fas fa-file-contract"></i> Terms</NavLink>
                 <NavLink to="/privacy"><i className="fas fa-user-shield"></i> Privacy</NavLink>
             </div>

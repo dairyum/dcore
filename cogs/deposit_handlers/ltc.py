@@ -45,7 +45,7 @@ class LtcDeposit(BaseDeposit):
         if not users:
             return
 
-        log.info(f"LTC: Checking {len(users)} address(es) for deposits...")
+        log.debug(f"LTC: Checking {len(users)} address(es) for deposits...")
 
         sweep_candidates = []  # [{"user_id", "index", "utxo"}, ...]
 

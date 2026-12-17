@@ -1,3 +1,4 @@
+from tools.operation_receipts import ReceiptButton, receipt_view, record_operation
 # cogs/withdraw.py - Router principal de retiros
 import discord
 from discord.ext import commands
@@ -92,6 +93,12 @@ class Withdraw(commands.Cog):
             'base': BaseWithdraw(bot, self.wallets),
             'litecoin': LtcWithdraw(bot, self.wallets),
         }
+
+    async def cog_load(self):
+        self.bot.add_dynamic_items(ReceiptButton)
+
+    async def cog_unload(self):
+        self.bot.remove_dynamic_items(ReceiptButton)
 
     @property
     def tokens(self):
@@ -232,7 +239,7 @@ class Withdraw(commands.Cog):
 
         if not available:
             embed = discord.Embed(
-                title="💸 Withdraw Center",
+                title="💸 Withdrawals",
                 description="You don't have any tokens to withdraw.",
                 color=discord.Color.orange(),
                 timestamp=datetime.now(timezone.utc)
@@ -243,7 +250,7 @@ class Withdraw(commands.Cog):
             return
 
         embed = discord.Embed(
-            title="💸 Withdraw Center",
+            title="💸 Withdrawals",
             description="Select a token to withdraw or use the command with parameters:",
             color=0x5865F2,
             timestamp=datetime.now(timezone.utc)
@@ -607,7 +614,7 @@ class Withdraw(commands.Cog):
         confirm_embed.add_field(name="🌐 Network", value=f"**{blockchain.upper()}**", inline=False)
 
         view = WithdrawConfirmView(ctx.author)
-        msg = await ctx.send(embed=confirm_embed, view=view)
+        msg = await ctx.send(embed=confirm_embed, view=view, ephemeral=True)
 
         await view.wait()
 
@@ -618,10 +625,22 @@ class Withdraw(commands.Cog):
             await msg.edit(content="❌ Withdrawal cancelled.", embed=None, view=None)
             return
 
-        # Ejecutar retiro
-        await msg.edit(content="⏳ Processing withdrawal...", embed=None, view=None)
-
-        success, tx_id, error_msg = await handler.execute_withdraw(user_id, address, amount, token_info, memo)
+        reference = await record_operation(self.bot, user_id, "withdrawal", blockchain,
+                                           token_symbol, amount, "processing")
+        view = receipt_view(reference)
+        try:
+            await msg.edit(content="⏳ Processing withdrawal...", embed=None, view=view)
+        except discord.HTTPException:
+            pass
+        try:
+            success, tx_id, error_msg = await handler.execute_withdraw(user_id, address, amount, token_info, memo)
+        except Exception:
+            success, tx_id, error_msg = False, None, "Could not verify the outcome. Contact support before retrying."
+        try:
+            await asyncio.to_thread(self.bot.db["wallet_operation_receipts"].update_one, {"_id": reference},
+                                    {"$set": {"status": "submitted" if success else "review", "tx_id": tx_id}})
+        except Exception:
+            log.exception("Could not update withdrawal receipt %s", reference)
 
         if success:
             success_embed = discord.Embed(
@@ -655,7 +674,7 @@ class Withdraw(commands.Cog):
                 success_embed.add_field(name="🔗 Explorer", value=f"[View on Litecoinspace](https://litecoinspace.org/tx/{tx_id})", inline=False)
 
             success_embed.set_footer(text="DTEMPEST Wallet • Withdrawal Complete")
-            await msg.edit(content=None, embed=success_embed)
+            await msg.edit(content=None, embed=success_embed, view=view)
 
         else:
             error_embed = discord.Embed(
@@ -665,8 +684,8 @@ class Withdraw(commands.Cog):
                 timestamp=datetime.now(timezone.utc)
             )
             error_embed.add_field(name="Error", value=f"```\n{error_msg}\n```", inline=False)
-            error_embed.add_field(name="💡 What to do", value="• Try again later\n• Contact support if the problem persists", inline=False)
-            await msg.edit(content=None, embed=error_embed)
+            error_embed.add_field(name="💡 What to do", value="• Open View status to contact support before retrying", inline=False)
+            await msg.edit(content=None, embed=error_embed, view=view)
 
 
 class TokenSelectionView(discord.ui.View):

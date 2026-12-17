@@ -66,28 +66,35 @@ class SolanaDeposit(BaseDeposit):
             newest_sig = sig
 
         if entries and newest_sig != last_sig:
-            await loop.run_in_executor(
-                None,
-                lambda: self.wallets.update_one(
-                    {"user_id": uid},
-                    {"$set": {"solana_last_sig": newest_sig}},
-                ),
+            # Either both writes happen, or the same batch can be read again.
+            change = {"$set": {"solana_last_sig": newest_sig}}
+            if credited_total > 0:
+                change["$inc"] = {"SOL": round(credited_total, 9)}
+            updated = await asyncio.to_thread(
+                self.wallets.update_one,
+                {"user_id": uid, "solana_address": address, "solana_last_sig": last_sig},
+                change,
             )
+            if not updated.modified_count:
+                return
+        else:
+            return
 
-        if credited_total > 0:
-            amount = round(credited_total, 9)
-            log.info(f"SOLANA DEPOSIT: +{amount:.9f} SOL | Address: {address[:16]}... | User: {uid}")
+        # The ten-minute sweep loop retries leftovers. An idle or outgoing
+        # account does not need an additional getBalance on every scan.
+        if credited_total <= 0:
+            return
+        amount = round(credited_total, 9)
+        log.info(f"SOLANA DEPOSIT: +{amount:.9f} SOL | Address: {address[:16]}... | User: {uid}")
 
-            await self.credit_balance(uid, "SOL", amount)
-
-            token_info = {"symbol": "SOL", "precision": 9}
-            extra = (
-                f"Network: **Solana**\n"
-                f"Address: {address}\n"
-                f"[View on Solscan](https://solscan.io/account/{address})"
-            )
-            await self.notify_user(uid, "SOL", amount, token_info, extra)
-            await self.log_deposit(uid, "SOL", amount, "", address)
+        token_info = {"symbol": "SOL", "precision": 9}
+        extra = (
+            f"Network: **Solana**\n"
+            f"Address: {address}\n"
+            f"[View on Solscan](https://solscan.io/account/{address})"
+        )
+        await self.notify_user(uid, "SOL", amount, token_info, extra)
+        await self.log_deposit(uid, "SOL", amount, "", address)
 
         if uid != "bot" and user_doc.get("solana_seed_index", 0) != 0:
             try:

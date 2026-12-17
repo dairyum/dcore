@@ -1,0 +1,17 @@
+DCORE HELP ARTWORK
+Active banner: dcore-banner.jpg, exported from banner-commands-original.png.
+The earlier banner-original.png is historical source artwork and is not used by the bot.
+Mode: built-in image_gen tool. No API-key CLI fallback used.
+Identity references: dashboard/public/hero_clean.png and dashboard/public/logo.png.
+Original generated images are preserved alongside the Discord-ready exports.
+Exports were resized and encoded for Discord; the artwork was not creatively retouched.
+Category/navigation pictograms are original code-drawn assets from scripts/build_help_icons.py.
+
+BANNER PROMPT
+Create one polished wide panoramic banner illustration for the DCORE / DTEMPEST Discord bot help menu, aspect ratio 3:1. Input images are identity and palette references, not edit targets. Match exactly the friendly futuristic armored robot mascot with long pointed helmet fins, glowing cyan eyes, purple metallic armor and luminous D chest emblem. Mascot waist-up occupying right third, raising one hand beside a tiny holographic diamond. Dark midnight navy background, restrained cyan and violet orbital arcs, very subtle star speckles, clean premium gaming dashboard feeling, a luminous thin cyan frame line. Left half: large clean readable white typography 'DCORE' and smaller cyan text 'COMMAND CENTER'. No other text. Keep lettering well inset. Simplify details to remain readable in a Discord embed 480px wide. Large uncluttered negative space, confident crisp lighting, elegant composition, no screenshots, no UI buttons, no Discord or Telegram logos, no watermarks. Output a finished wide banner, not a mockup.
+
+MASCOT EMOJI PROMPT
+Create a single square transparent-background Discord custom emoji of this exact DCORE robot mascot head. Reference is identity reference. Preserve purple armored helmet, two tall pointed ear fins, cyan glowing almond eyes, dark metallic faceplate and cyan forehead accents. Simplify into premium polished gaming emoji: very bold silhouette, thick clean edges, fewer large metallic facets, restrained cyan glow tightly inside silhouette. Friendly confident expression. Symmetrical frontal head only centered filling 90 percent of square, no body, no disk or background, no text or letters, no extra objects, no shadow outside. Must read crisply as a 32px Discord emoji. Actual alpha transparency.
+
+ACTIVE BANNER EDIT PROMPT (built-in image_gen)
+Edit this exact DCORE banner. Change only the small cyan subtitle beneath DCORE: replace 'COMMAND CENTER' with the single word 'COMMANDS'. Render the new text exactly as COMMANDS in the same cyan spaced futuristic font, centered beneath the DCORE wordmark. Keep the thin cyan horizontal decorative lines either side. Preserve everything else: the DCORE wordmark, mascot identity and pose, diamond, lighting, navy background, purple arcs, framing, panoramic 3:1 proportions. No word CENTER anywhere in the final image, no new text or elements.

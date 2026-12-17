@@ -1,3 +1,4 @@
+from tools.ratelimit import is_cooldown_exempt
 # twitch_bot.py - DTEMPEST Mirror Bot for Twitch Chat
 #
 # Same idea as tg.py ("the lite version of DTEMPEST"): same MongoDB, same
@@ -31,7 +32,9 @@ load_dotenv()
 from pymongo import MongoClient, UpdateOne
 
 from tools.twitch_engine import TwitchEngine
+from tools.service_health import start_heartbeat
 from price import get_token_price
+from tools.social.wallet import transfer
 
 logging.basicConfig(
     level=logging.INFO,
@@ -73,6 +76,7 @@ def parse_duration(duration_str: str) -> int:
 
 
 class TwitchBotService:
+    platform = 'twitch'
     def __init__(self):
         self.engine = TwitchEngine(TWITCH_BOT_USERNAME, TWITCH_OAUTH_TOKEN, rate_limit=TWITCH_RATE_LIMIT)
         try:
@@ -172,6 +176,9 @@ class TwitchBotService:
     # global rate limit from being triggered by rapid-fire command use.
     # ------------------------------------------------------------------
     def _on_cooldown(self, channel: str, user_id: str, command: str) -> float:
+        linked = self.wallets.find_one({'twitch_id': str(user_id)}, {'user_id': 1})
+        if linked and is_cooldown_exempt(linked.get('user_id')):
+            return 0.0
         key = (channel, user_id, command)
         now = time.monotonic()
         last = self._last_command_at.get(key, 0.0)
@@ -228,7 +235,7 @@ class TwitchBotService:
         speed_level = (mining_doc or {}).get("upgrades", {}).get("speed", 0)
         cooldown = max(2100, 3600 - (speed_level * 300))
 
-        if now - last_mine < cooldown:
+        if now - last_mine < cooldown and not is_cooldown_exempt(uid):
             rem = int(cooldown - (now - last_mine))
             mins, secs = divmod(rem, 60)
             await self.engine.send_message(channel, f"@{name} pickaxe overheated — wait {mins}m {secs}s before mining again.")
@@ -262,7 +269,8 @@ class TwitchBotService:
         self.wallets.update_one({"_id": wallet["_id"]}, {"$inc": {symbol: reward_amount}, "$set": {"last_mine": now}})
 
         cd_mins = cooldown // 60
-        await self.engine.send_message(channel, f"@{name} ⛏️ mined +{reward_amount} {symbol}! Come back in {cd_mins}m.")
+        availability = 'Ready to mine again — owner access.' if is_cooldown_exempt(uid) else f'Come back in {cd_mins}m.'
+        await self.engine.send_message(channel, f"@{name} ⛏️ mined +{reward_amount} {symbol}! {availability}")
 
     async def handle_link(self, channel: str, ev: dict, args: list[str]):
         name = ev["display_name"] or ev["username"]
@@ -299,7 +307,7 @@ class TwitchBotService:
     async def handle_airdrop_start(self, channel: str, ev: dict, args: list[str]):
         name = ev["display_name"] or ev["username"]
 
-        if self.airdrops.find_one({"platform": "twitch", "channel_id": channel}):
+        if self.airdrops.find_one({"platform": self.platform, "channel_id": channel}):
             await self.engine.send_message(channel, f"@{name} there's already an active airdrop in this channel — wait for it to finish.")
             return
 
@@ -342,10 +350,10 @@ class TwitchBotService:
             await self.engine.send_message(channel, f"@{name} insufficient balance: you have {self._fmt_amount(balance, token_info)} {token}")
             return
 
-        message_id = f"tw:{channel}:{uuid.uuid4().hex[:10]}"
+        message_id = f"{self.platform}:{channel}:{uuid.uuid4().hex[:10]}"
         airdrop_doc = {
             "message_id": message_id,
-            "platform": "twitch",
+            "platform": self.platform,
             "channel_id": channel,
             "token_symbol": token,
             "amount": amount,
@@ -367,7 +375,7 @@ class TwitchBotService:
 
     async def handle_airdrop_join(self, channel: str, ev: dict):
         name = ev["display_name"] or ev["username"]
-        airdrop_doc = self.airdrops.find_one({"platform": "twitch", "channel_id": channel})
+        airdrop_doc = self.airdrops.find_one({"platform": self.platform, "channel_id": channel})
         if not airdrop_doc:
             await self.engine.send_message(channel, f"@{name} there's no active airdrop in this channel right now.")
             return
@@ -395,7 +403,7 @@ class TwitchBotService:
         await self._finish_airdrop(airdrop_doc["message_id"])
 
     async def resume_airdrops_on_startup(self):
-        docs = list(self.airdrops.find({"platform": "twitch"}))
+        docs = list(self.airdrops.find({"platform": self.platform}))
         if not docs:
             return
         log.info(f"Resuming {len(docs)} Twitch airdrop(s)...")
@@ -457,11 +465,41 @@ class TwitchBotService:
     # ------------------------------------------------------------------
     # Message routing
     # ------------------------------------------------------------------
+    async def handle_tip(self, channel, ev, args):
+        if len(args) != 3 or not ev.get('msg_id'):
+            await self.engine.send_message(channel, 'Usage: !tip @username <amount> <token>')
+            return
+        username = args[0].lstrip('@').lower()
+        if not re.fullmatch(r'[a-z0-9_]{1,25}', username):
+            await self.engine.send_message(channel, 'Choose a valid Twitch username.')
+            return
+        from tools.social.live import twitch_user_id
+        try:
+            target_id = await twitch_user_id(username)
+        except ValueError as exc:
+            await self.engine.send_message(channel, str(exc))
+            return
+        recipient = await asyncio.to_thread(self.wallets.find_one, {'twitch_id': target_id}) if target_id else None
+        token = self._get_token_info(args[2].upper())
+        if not recipient or not token:
+            await self.engine.send_message(channel, 'Recipient must use the DCORE bot, and the token must be supported.')
+            return
+        sender = self.get_user_wallet(ev['user_id'], ev['username'])
+        try:
+            receipt = await asyncio.to_thread(transfer, self.db, f'twitch:{ev["msg_id"]}',
+                sender['user_id'], recipient['user_id'], args[1], token, platform='twitch',
+                extra={'sender_name': ev['display_name'] or ev['username'], 'channel': channel})
+        except ValueError as exc:
+            await self.engine.send_message(channel, str(exc))
+            return
+        await self.engine.send_message(channel,
+            f'@{ev["display_name"] or ev["username"]} tipped {receipt["amount"]:g} {token["symbol"]} to @{username}!')
+
     async def handle_help(self, channel: str, ev: dict):
         name = ev["display_name"] or ev["username"]
         await self.engine.send_message(
             channel,
-            f"@{name} commands: !balance | !mine | !link <code> | !airdrop <amount> <token> <duration> | !join | !help"
+            f"@{name} commands: !balance | !mine | !tip @user <amount> <token> | !link <code> | !airdrop <amount> <token> <duration> | !join | !help"
         )
 
     async def process_message(self, ev: dict):
@@ -479,7 +517,7 @@ class TwitchBotService:
             return  # tags capability failed to negotiate — can't safely identify the user
 
         routes = {"balance": "balance", "bal": "balance", "mine": "mine", "link": "link",
-                  "airdrop": "airdrop", "join": "join", "help": "help", "commands": "help"}
+                  "airdrop": "airdrop", "join": "join", "help": "help", "commands": "help", "tip": "tip"}
         route = routes.get(command)
         if not route:
             return
@@ -493,6 +531,8 @@ class TwitchBotService:
                 await self.handle_balance(channel, ev)
             elif route == "mine":
                 await self.handle_mine(channel, ev)
+            elif route == "tip":
+                await self.handle_tip(channel, ev, args)
             elif route == "link":
                 await self.handle_link(channel, ev, args)
             elif route == "airdrop":
@@ -518,6 +558,7 @@ class TwitchBotService:
         log.info(f"Starting DTEMPEST Twitch Bot on database '{MONGO_DB_NAME}'...")
         self.is_running = True
 
+        start_heartbeat(self.db, "twitch", interval=60, detail_fn=lambda: f"{len(TWITCH_CHANNELS)} channel(s)")
         await self.resume_airdrops_on_startup()
 
         while self.is_running:

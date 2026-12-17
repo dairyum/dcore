@@ -1,0 +1,12 @@
+DCORE VOTE ARTWORK
+Mode: built-in image_gen. Reference images: dashboard/public/hero_clean.png and dashboard/public/logo.png.
+Production background: assets/vote/vote-background.jpg.
+Button emoji: assets/help/emojis/dcore_vote.png.
+Original outputs are preserved in assets/vote/source/.
+Runtime card renderer: tools/vote_card_gen.py (real username, reward, token and network).
+
+BACKGROUND PROMPT
+Create a rich premium sci-fi gaming illustration BACKGROUND for the DCORE Discord vote reward card. Panoramic aspect ratio 2.5:1. Match the exact reference mascot: violet armored robot, long pointed helmet fins, cyan almond eyes and luminous D chest medallion. RIGHT 40 percent: waist-up mascot proudly placing a luminous cyan voting ballot marked with a big checkmark into an ornate futuristic violet-and-gold ballot box with a cyan D medallion. Floating small golden coins and cyan energy arcs celebrate community support. Beautiful premium stylized 3D illustration with polished metal and dramatic lighting. LEFT 55 percent: mostly empty very dark midnight navy for later dynamic text overlay. Edge frame: angular neon cyan and violet HUD borders, subtle constellation details, small star glints. Energetic and luxurious, matching DCORE faucet reward card but clearly a VOTING scene rather than a treasure chest. No text, numbers, captions or watermark. No logos except the D on the mascot and box. Full rectangular artwork, not a mockup.
+
+BUTTON ICON PROMPT
+Create a single custom Discord emoji for the DCORE 'Vote on Top.gg' button: a premium purple-black metallic futuristic BALLOT BOX with bright cyan trim and a gold D medallion; a single bold cyan voting card with a big white CHECKMARK protrudes from the slot. Reference image gives the brand colors/materials only, do not draw a face. Glossy stylized 3D gaming inventory icon, bold simple silhouette, only a few large readable shapes, slight 3/4 perspective, isolated centered and filling 88 percent of square. Readable at 24px. Actual transparent alpha background. No outer frame or hexagon, no text, no captions, no watermarks, no background glow.

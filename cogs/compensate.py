@@ -177,7 +177,6 @@ class Compensate(commands.Cog):
             )
             if reason:
                 dm_embed.add_field(name="📝 Reason", value=reason[:200], inline=False)
-            dm_embed.add_field(name="🔗 Explorer", value=f"[View TX](https://bot.dtempest.site/explore/tx/{tx_hash})", inline=False)
             dm_embed.set_footer(text="DTEMPEST Wallet")
             await user.send(embed=dm_embed)
         except discord.Forbidden:
@@ -194,11 +193,6 @@ class Compensate(commands.Cog):
         success_embed.add_field(name="🎯 User", value=f"{user.mention} (`{user_id}`)", inline=True)
         success_embed.add_field(name="🪙 Token", value=f"{token_info.get('emoji', '')} **{token}**", inline=True)
         success_embed.add_field(name="📊 Amount", value=f"**`{self.format_amount(amount, precision)}`**", inline=True)
-        success_embed.add_field(
-            name="🔗 Explorer",
-            value=f"[View TX](https://bot.dtempest.site/explore/tx/{tx_hash})",
-            inline=False
-        )
         success_embed.set_footer(text="DTEMPEST Admin Protocol")
         await ctx.send(embed=success_embed, ephemeral=True)
 

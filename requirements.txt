@@ -1,5 +1,5 @@
 ﻿# Discord Bot Core
-discord.py>=2.3.0
+discord.py[voice]>=2.7.1
 discord-py-interactions>=5.0.0
 
 # Async HTTP & Sessions

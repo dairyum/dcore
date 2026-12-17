@@ -1,5 +1,18 @@
 import time
 from collections import defaultdict
+from discord.ext import commands
+
+COOLDOWN_EXEMPT_USER_IDS = frozenset({'1005571216679112775'})
+
+
+def is_cooldown_exempt(user_id):
+    return str(user_id) in COOLDOWN_EXEMPT_USER_IDS
+
+
+def owner_cooldown(rate, per, type=commands.BucketType.default):
+    """Apply the normal command cooldown to everyone except the explicit owner ID."""
+    return commands.dynamic_cooldown(
+        lambda ctx: None if is_cooldown_exempt(ctx.author.id) else commands.Cooldown(rate, per), type)
 
 
 class RateLimiter:
@@ -17,6 +30,8 @@ class RateLimiter:
         }
 
     def is_banned(self, user_id, command):
+        if is_cooldown_exempt(user_id):
+            return False, 0
         key = f"{user_id}:{command}"
         if key in self.bans:
             remaining = self.bans[key] - time.time()
@@ -27,6 +42,8 @@ class RateLimiter:
         return False, 0
 
     def check_cooldown(self, user_id, command, custom_cooldown=None):
+        if is_cooldown_exempt(user_id):
+            return False, 0
         key = f"{user_id}:{command}"
         config = self.defaults.get(command, {"cooldown": 60, "max_strikes": 3, "ban_time": 600})
         effective_cooldown = custom_cooldown if custom_cooldown is not None else config["cooldown"]
@@ -37,12 +54,16 @@ class RateLimiter:
         return False, 0
 
     def record_use(self, user_id, command):
+        if is_cooldown_exempt(user_id):
+            return
         key = f"{user_id}:{command}"
         self.cooldowns[key] = time.time()
         if key in self.strikes:
             self.strikes[key]["count"] = max(0, self.strikes[key]["count"] - 1)
 
     def add_strike(self, user_id, command):
+        if is_cooldown_exempt(user_id):
+            return False, 0, 0
         key = f"{user_id}:{command}"
         config = self.defaults.get(command, {"cooldown": 60, "max_strikes": 3, "ban_time": 600})
         now = time.time()
@@ -59,6 +80,8 @@ class RateLimiter:
         return False, 0, config["max_strikes"] - strike_data["count"]
 
     def get_strikes(self, user_id, command):
+        if is_cooldown_exempt(user_id):
+            return 0
         return self.strikes.get(f"{user_id}:{command}", {}).get("count", 0)
 
 

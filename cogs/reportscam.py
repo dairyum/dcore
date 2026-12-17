@@ -1,3 +1,4 @@
+from tools.ratelimit import owner_cooldown
 # cogs/reportscam.py - Community scam reports, reviewed before anything goes
 # public. /report_scam just queues a report; nothing is visible on the
 # website's public scammer list (or anywhere else) until the bot owner
@@ -10,9 +11,12 @@ from discord.ext import commands
 from discord import app_commands
 from discord.ui import View
 import asyncio
+import logging
 import re
 from datetime import datetime, timezone
 from tools.embeds import EMBED_COLOR, SUCCESS_COLOR, WARNING_COLOR, FOOTER_TEXT
+
+logger = logging.getLogger("reportscam")
 
 REPORT_COOLDOWN_SECONDS = 120
 MIN_REASON_LENGTH = 15
@@ -78,21 +82,43 @@ class ReportScam(commands.Cog):
         ))
         return counter.get("seq", 1)
 
-    async def set_status(self, report_id: int, status: str, reviewer_id) -> str:
+    async def set_status(self, report_id: int, status: str, reviewer_id, blocked_domains=None) -> str:
+        if not self._is_bot_owner(reviewer_id):
+            return "❌ Only the bot owner can review scam reports."
+        if status not in {"approved", "rejected"}:
+            return "❌ Invalid review status."
+        from cogs.guardian import extract_domains
+        domains = sorted(set().union(*(extract_domains(d) for d in (blocked_domains or []))))
         loop = asyncio.get_event_loop()
         doc = await loop.run_in_executor(None, lambda: self.reports_col.find_one({"report_id": report_id}))
         if not doc:
             return f"❌ Report #{report_id} not found."
         if doc.get("status") != "pending":
             return f"⚠️ Report #{report_id} was already **{doc.get('status')}**."
-        await loop.run_in_executor(None, lambda: self.reports_col.update_one(
-            {"report_id": report_id},
+        result = await loop.run_in_executor(None, lambda: self.reports_col.update_one(
+            {"report_id": report_id, "status": "pending"},
             {"$set": {
                 "status": status,
                 "reviewed_at": datetime.now(timezone.utc).isoformat(),
                 "reviewed_by": str(reviewer_id),
+                "blocked_domains": domains,
             }}
         ))
+
+        if not result.modified_count:
+            return f"⚠️ Report #{report_id} was already reviewed."
+        doc["blocked_domains"] = domains
+        # Only explicitly reviewed malicious domains feed the shared blacklist.
+        if status == "approved":
+            guardian = self.bot.get_cog("Guardian")
+            if guardian:
+                try:
+                    await guardian.publish_scam_report(doc)
+                    await loop.run_in_executor(None, lambda: self.reports_col.update_one(
+                        {"report_id": report_id}, {"$set": {"blacklist_synced": True}}))
+                except Exception as e:
+                    logger.warning(f"Guardian publish failed: {e}")
+
         verb = "approved and published on the site" if status == "approved" else "rejected"
         return f"{'✅' if status == 'approved' else '🚫'} Report #{report_id} ({doc.get('target_name', doc['target_id'])}) {verb}."
 
@@ -101,7 +127,7 @@ class ReportScam(commands.Cog):
     # ------------------------------------------------------------------
     @commands.hybrid_command(name="report_scam", description="Report a user for scamming — reviewed by an admin before anything is published")
     @app_commands.describe(user="The user to report (mention or ID)", reason="What happened — include any proof/links here")
-    @commands.cooldown(1, REPORT_COOLDOWN_SECONDS, commands.BucketType.user)
+    @owner_cooldown(1, REPORT_COOLDOWN_SECONDS, commands.BucketType.user)
     async def report_scam(self, ctx: commands.Context, user: str, *, reason: str):
         target_id = _parse_user_id(user)
         if not target_id:
@@ -201,7 +227,7 @@ class ReportScam(commands.Cog):
         embed.add_field(name="Reported by", value=f"{doc['reporter_name']} (`{doc['reporter_id']}`)", inline=False)
         if doc.get("target_avatar"):
             embed.set_thumbnail(url=doc["target_avatar"])
-        embed.set_footer(text="Approve to publish on the site, or reject to dismiss. Buttons expire in 1h — use /scamreports pending after that.")
+        embed.set_footer(text="Approve publishes on the site only. To block reviewed domains: scamreports approve <id> <domain...>. Buttons expire in 1h.")
 
         try:
             await owner.send(embed=embed, view=ScamReportReviewView(self, doc["report_id"]))
@@ -242,10 +268,11 @@ class ReportScam(commands.Cog):
         await ctx.send(embed=embed)
 
     @scamreports_group.command(name="approve")
-    async def approve_cmd(self, ctx: commands.Context, report_id: int):
+    async def approve_cmd(self, ctx: commands.Context, report_id: int, *, domains: str = ""):
+        """Optional space-separated malicious domains, explicitly reviewed by owner."""
         if not self._is_bot_owner(ctx.author.id):
             return
-        result = await self.set_status(report_id, "approved", ctx.author.id)
+        result = await self.set_status(report_id, "approved", ctx.author.id, domains.split())
         await ctx.send(result)
 
     @scamreports_group.command(name="reject")

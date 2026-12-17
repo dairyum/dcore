@@ -16,6 +16,7 @@ from pymongo import MongoClient
 
 # Internal tools
 from tools.reddit_engine import RedditEngine
+from tools.service_health import start_heartbeat
 from price import get_token_price
 
 logging.basicConfig(
@@ -321,6 +322,8 @@ class RedditBotService:
         """Reddit main loop"""
         log.info(f"Starting DTEMPEST Reddit TipBot Service on database '{MONGO_DB_NAME}'...")
         self.is_running = True
+
+        start_heartbeat(self.db, "reddit", interval=60, detail_fn=lambda: f"{len(MONITORED_SUBREDDITS)} subreddit(s)")
 
         while self.is_running:
             try:

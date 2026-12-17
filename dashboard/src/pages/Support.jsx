@@ -1,7 +1,7 @@
-import { DISCORD_INVITE, SUPPORT_SERVER, TOPGG_URL } from '../data/config'
+import { DISCORD_INVITE, PARENT_BRAND, SUPPORT_SERVER, TOPGG_URL } from '../data/config'
 
 const supportSteps = [
-  { icon: 'fas fa-door-open', title: 'Join the Discord', desc: 'Enter the official DCORE community and use the support channels to reach the team.' },
+  { icon: 'fas fa-door-open', title: 'Join the Discord', desc: 'Join NovoPangea and use the support channels to reach the DCORE team.' },
   { icon: 'fas fa-receipt', title: 'Bring the details', desc: 'For wallet or transaction issues, include the token, network, amount and transaction hash.' },
   { icon: 'fas fa-ticket', title: 'Open a private ticket', desc: 'Use /ticket create in a server with DCORE when your request needs account-specific help.' },
 ]
@@ -21,7 +21,7 @@ export default function Support() {
       <div className="page-hero support-page-hero">
         <h1 className="page-title">SUPPORT</h1>
         <p className="page-subtitle">
-          The official Discord is the fastest place to get help with DCORE, wallets, mining, and your community setup.
+          DCORE is part of {PARENT_BRAND}. NovoPangea is the official Discord server for DCORE support.
         </p>
       </div>
 
@@ -29,11 +29,11 @@ export default function Support() {
         <div className="support-discord-mark" aria-hidden="true"><i className="fab fa-discord"></i></div>
         <div className="support-discord-copy">
           <p className="support-kicker">Official community</p>
-          <h2 id="discord-support-title">Get support where DCORE lives.</h2>
+          <h2 id="discord-support-title">Official DCORE support on NovoPangea</h2>
           <p>Join the official Discord server for community help, bug reports, updates, and guidance from people who use DCORE every day.</p>
           <div className="support-discord-actions">
             <a href={SUPPORT_SERVER} target="_blank" rel="noopener" className="btn-primary">
-              <i className="fab fa-discord"></i> Join the Discord server
+              <i className="fab fa-discord"></i> Join NovoPangea Discord
             </a>
             <a href={DISCORD_INVITE} target="_blank" rel="noopener" className="btn-secondary">
               <i className="fas fa-plus"></i> Add DCORE to a server

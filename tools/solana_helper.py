@@ -2,6 +2,8 @@ import os
 import time
 import base64
 import logging
+import random
+import threading
 from hashlib import blake2b
 from dotenv import load_dotenv
 load_dotenv()
@@ -28,14 +30,17 @@ MAIN_WALLET_INDEX = 0
 _main_address_cache = None
 _keypair_cache = {}
 
-_session = None
+_local = threading.local()
 
 
 def _get_session():
-    global _session
-    if _session is None:
-        _session = requests.Session()
-    return _session
+    if not hasattr(_local, "session"):
+        _local.session = requests.Session()
+    return _local.session
+
+
+class SolanaReadError(RuntimeError):
+    """An unavailable RPC result must never be treated as zero SOL."""
 
 
 def _rpc_call(method: str, params: list, timeout: int = 15):
@@ -43,9 +48,45 @@ def _rpc_call(method: str, params: list, timeout: int = 15):
     resp = _get_session().post(SOLANA_RPC_URL, json=payload, timeout=timeout)
     resp.raise_for_status()
     data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError("Invalid Solana response")
     if "error" in data:
+        if isinstance(data["error"], dict) and data["error"].get("code") in (-32005, -32004, -32603, 429):
+            raise SolanaReadError("Solana RPC busy")
         raise Exception(f"Solana RPC error: {data['error']}")
     return data.get("result")
+
+
+def _read(method, params):
+    # Never replay a submitted transaction or change the configured network.
+    if method not in {"getBalance", "getSignaturesForAddress", "getTransaction"}:
+        raise ValueError("Expected a read-only RPC call")
+    for attempt in range(3):
+        delay = 0.35 * (2 ** attempt) + random.uniform(0, 0.2)
+        try:
+            result = _rpc_call(method, params, timeout=(3, 5))
+            if result is None:
+                raise SolanaReadError("Result not available yet")
+            return result
+        except requests.HTTPError as exc:
+            response = exc.response
+            code = response.status_code if response is not None else None
+            reason = f"HTTP {code}"
+            if code not in (408, 425, 429, 500, 502, 503, 504):
+                break
+            wait = response.headers.get("Retry-After")
+            if wait:
+                if not wait.isdigit() or len(wait) > 2 or int(wait) > 3:
+                    break  # defer long waits to a subsequent scan
+                delay = max(delay, int(wait))
+        except (requests.Timeout, requests.ConnectionError, SolanaReadError, ValueError) as exc:
+            reason = type(exc).__name__
+        except Exception as exc:
+            reason = type(exc).__name__
+            break
+        if attempt < 2:
+            time.sleep(delay)
+    raise SolanaReadError(f"Solana {method} unavailable ({reason}). Please try again later.") from None
 
 
 def _keypair_from_seed_index(index: int) -> Keypair:
@@ -151,60 +192,43 @@ def get_user_keypair(wallets_collection, user_id: str):
 
 
 def check_balance(address: str) -> float:
-    try:
-        result = _rpc_call("getBalance", [address])
-        lamports = result.get("value", 0) if isinstance(result, dict) else 0
-        return round(lamports / LAMPORTS_PER_SOL, 9)
-    except Exception as e:
-        log.warning(f"Error checking Solana balance for {address}: {e}")
-        return 0.0
+    result = _read("getBalance", [address])
+    lamports = result.get("value") if isinstance(result, dict) else None
+    if type(lamports) is not int or lamports < 0:
+        raise SolanaReadError("Invalid Solana balance response")
+    return round(lamports / LAMPORTS_PER_SOL, 9)
 
 
 def get_new_signatures(address: str, until_signature: str = None, limit: int = 50) -> list:
     """Newest-first list of confirmed signatures for an address, stopping at
     until_signature if given (i.e. only signatures newer than that one)."""
-    try:
-        opts = {"limit": limit, "commitment": "confirmed"}
-        if until_signature:
-            opts["until"] = until_signature
-        result = _rpc_call("getSignaturesForAddress", [address, opts])
-        return result or []
-    except Exception as e:
-        log.warning(f"Error fetching Solana signatures for {address}: {e}")
-        return []
+    opts = {"limit": limit, "commitment": "finalized"}
+    if until_signature:
+        opts["until"] = until_signature
+    result = _read("getSignaturesForAddress", [address, opts])
+    if not isinstance(result, list) or any(not isinstance(row, dict) or not row.get("signature") for row in result):
+        raise SolanaReadError("Invalid Solana signature response")
+    return result
 
 
 def get_incoming_amount(signature: str, address: str) -> float:
     """Net SOL received by address in this transaction, computed from the
     transaction's own pre/post balances — not a balance snapshot, so it can't
     be missed by RPC read lag the way a balance-diff check can."""
+    result = _read("getTransaction", [signature, {
+        "encoding": "json", "maxSupportedTransactionVersion": 0, "commitment": "finalized",
+    }])
     try:
-        result = _rpc_call("getTransaction", [signature, {
-            "encoding": "json", "maxSupportedTransactionVersion": 0,
-        }])
-        if not result:
+        meta = result["meta"]
+        if meta["err"] is not None:
             return 0.0
-        meta = result.get("meta") or {}
-        if meta.get("err") is not None:
-            return 0.0  # failed transaction — no balance actually moved
-
-        account_keys = result.get("transaction", {}).get("message", {}).get("accountKeys", [])
-        if address not in account_keys:
-            return 0.0
-        idx = account_keys.index(address)
-
-        pre = meta.get("preBalances", [])
-        post = meta.get("postBalances", [])
-        if idx >= len(pre) or idx >= len(post):
-            return 0.0
-
-        delta_lamports = post[idx] - pre[idx]
-        if delta_lamports <= 0:
-            return 0.0
-        return round(delta_lamports / LAMPORTS_PER_SOL, 9)
-    except Exception as e:
-        log.warning(f"Error reading Solana tx {signature}: {e}")
-        return 0.0
+        loaded = meta.get("loadedAddresses") or {}
+        keys = result["transaction"]["message"]["accountKeys"] + loaded.get("writable", []) + loaded.get("readonly", [])
+        idx = keys.index(address)
+        delta = meta["postBalances"][idx] - meta["preBalances"][idx]
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        raise SolanaReadError("Incomplete Solana transaction. Will retry on next scan.") from exc
+    return round(max(0, delta) / LAMPORTS_PER_SOL, 9)
 
 
 def _get_latest_blockhash() -> Hash:
@@ -281,6 +305,9 @@ def sweep_user_wallet_to_main(wallets_collection, user_id: str) -> dict:
             log.info(f"Swept {sweep_amount:.9f} SOL from user {user_id} (idx {idx}) to main wallet")
             return {"success": True, "amount": sweep_amount, "hash": result["hash"], "address": address}
         return {"success": False, "error": result.get("error", "Send failed"), "balance": current_bal, "address": address}
+    except SolanaReadError as exc:
+        log.warning("Solana sweep deferred: %s", exc)
+        return {"success": False, "error": str(exc), "address": address, "pending": True}
     except Exception as e:
         log.error(f"Sweep error for user {user_id}: {e}")
         return {"success": False, "error": str(e), "address": ""}

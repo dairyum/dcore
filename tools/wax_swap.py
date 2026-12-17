@@ -1,90 +1,169 @@
-# tools/wax_swap.py - Alcor DEX (swap.alcor) integration for WAX-to-WAX
-# token swaps.
-#
-# Everything here was verified against the real, live chain and Alcor's
-# real API before being written — not guessed:
-#   - Contract confirmed via get_abi on "swap.alcor" (no direct "swap"
-#     action; swaps are triggered by a token transfer to the contract).
-#   - Memo format confirmed from real recent on-chain transfers to
-#     swap.alcor: "swapexactin#<pool_id>#<account>#<min_out SYM@contract>#0"
-#   - Pool data (including live spot prices "priceA"/"priceB" and the fee
-#     tier) confirmed from Alcor's own public API.
-#
-# Quoting strategy: the preview shown to a user is a SPOT-PRICE ESTIMATE
-# using the pool's own priceA/priceB fields — not a full Uniswap-V3
-# tick-crossing simulation. That's a deliberate simplification (V3 math is
-# easy to get subtly wrong, and getting it wrong with real money is a bad
-# trade). Safety comes from the execution side instead: the actual amount
-# credited to a user is always the REAL on-chain balance delta measured
-# after the swap executes, never the pre-quote estimate — same
-# debit-then-verify-then-credit pattern already used for withdrawals and
-# NFT deposits elsewhere in this bot.
+"""Alcor's exact-input AMM quoting and WAX token transfers."""
+
 import os
-import time
 import logging
-import requests
+import asyncio
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_DOWN
+from json import JSONDecodeError
+import re
+
+import aiohttp
+
+from tools.provider_access import provider_request
 
 logger = logging.getLogger("wax_swap")
 
-ALCOR_POOLS_API = "https://wax.alcor.exchange/api/v2/swap/pools"
+ALCOR_ROUTE_API = "https://wax.alcor.exchange/api/v2/swapRouter/getRoute"
 SWAP_CONTRACT = "swap.alcor"
-POOLS_CACHE_TTL = 30
-SLIPPAGE_TOLERANCE = 0.015  # 1.5% — protects the on-chain swap itself; if
-                            # the price moves past this the tx reverts and
-                            # nothing is lost (the off-chain debit gets refunded)
+SLIPPAGE_TOLERANCE = Decimal("0.015")
 
 WAX_RPC = os.getenv("WAX_HTTP_ENDPOINT", "https://wax.greymass.com")
 
-_pools_cache = None
-_pools_cache_at = 0
+class SwapQuoteError(ValueError):
+    pass
 
 
-def get_pools(force: bool = False) -> list:
-    global _pools_cache, _pools_cache_at
-    now = time.time()
-    if not force and _pools_cache is not None and (now - _pools_cache_at) < POOLS_CACHE_TTL:
-        return _pools_cache
+@dataclass(frozen=True)
+class RouteQuote:
+    pools: tuple[int, ...]
+    expected: Decimal
+    minimum: Decimal
+    quantity: str
+    memo: str
+    path: tuple[str, ...]
+    fee_tiers: tuple[str, ...]
+
+
+def wax_contract(token):
+    contract = token.get("contract") or token.get("contract_address")
+    if not isinstance(contract, str) or not re.fullmatch(r"[a-z1-5.]{1,12}", contract):
+        raise SwapQuoteError("A token is missing a valid WAX contract.")
+    return contract
+
+
+def token_precision(token):
+    raw = token.get("precision", 8)
     try:
-        resp = requests.get(ALCOR_POOLS_API, timeout=15)
-        resp.raise_for_status()
-        pools = resp.json()
-        _pools_cache = pools
-        _pools_cache_at = now
-        return pools
-    except Exception as e:
-        logger.warning(f"Failed to fetch Alcor pools: {e}")
-        return _pools_cache or []
+        precision = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise SwapQuoteError("A token has an invalid WAX precision.") from exc
+    if isinstance(raw, float) and raw != precision:
+        raise SwapQuoteError("A token has an invalid WAX precision.")
+    if not 0 <= precision <= 18:
+        raise SwapQuoteError("A token has an invalid WAX precision.")
+    return precision
 
 
-def find_best_pool(from_contract: str, from_symbol: str, to_contract: str, to_symbol: str):
-    """Direct-pair pools only — no multi-hop routing in this first version.
-    Returns (pool_dict, direction) where direction is 'AtoB' or 'BtoA', or
-    (None, None) if there's no direct pool for this pair."""
-    pools = get_pools()
-    candidates = []
-    for p in pools:
-        if not p.get("active"):
-            continue
-        a, b = p.get("tokenA") or {}, p.get("tokenB") or {}
-        if a.get("contract") == from_contract and a.get("symbol") == from_symbol and \
-           b.get("contract") == to_contract and b.get("symbol") == to_symbol:
-            candidates.append((p, "AtoB"))
-        elif b.get("contract") == from_contract and b.get("symbol") == from_symbol and \
-             a.get("contract") == to_contract and a.get("symbol") == to_symbol:
-            candidates.append((p, "BtoA"))
-    if not candidates:
-        return None, None
-    candidates.sort(key=lambda x: x[0].get("tvlUSD", 0) or 0, reverse=True)
-    return candidates[0]
+def _decimal(raw, precision):
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]{1,19}(?:\.[0-9]{1,18})?", raw):
+        raise ValueError("Invalid asset amount.")
+    value = Decimal(raw)
+    smallest_unit = Decimal(1).scaleb(-precision)
+    if not 0 < value <= ((1 << 62) - 1) * smallest_unit or value != value.quantize(smallest_unit):
+        raise ValueError("Asset amount is outside the supported precision or range.")
+    return value
 
 
-def estimate_output(pool: dict, direction: str, amount: float):
-    """Spot-price preview only (see module docstring) — returns
-    (estimated_output, fee_rate)."""
-    fee_rate = (pool.get("fee") or 0) / 1_000_000
-    price = pool["priceA"] if direction == "AtoB" else pool["priceB"]
-    effective_input = amount * (1 - fee_rate)
-    return effective_input * price, fee_rate
+def _pool_route(values, max_hops):
+    if not isinstance(values, list) or not 1 <= len(values) <= max_hops:
+        raise ValueError("Unexpected Alcor route length.")
+    if any(type(value) not in (int, str) or not re.fullmatch(r"0|[1-9][0-9]{0,18}", str(value)) for value in values):
+        raise ValueError("Invalid Alcor pool ID.")
+    pools = tuple(map(int, values))
+    if len(set(pools)) != len(pools) or any(pool >= (1 << 63) for pool in pools):
+        raise ValueError("Invalid Alcor pool path.")
+    return pools
+
+
+def _pool_details(details, pools, source, target):
+    if details is None:
+        return (), ()
+    current, path, fees = source, [source[0]], []
+    for pool in pools:
+        record = details[str(pool)]
+        tokens = [(record[key]["symbol"], record[key]["contract"]) for key in ("tokenA", "tokenB")]
+        if current not in tokens or tokens[0] == tokens[1]:
+            raise ValueError("Discontinuous Alcor route.")
+        current = tokens[1 - tokens.index(current)]
+        symbol, contract = current
+        if not re.fullmatch(r"[A-Z]{1,7}", symbol) or not re.fullmatch(r"[a-z1-5.]{1,12}", contract):
+            raise ValueError("Invalid intermediate asset.")
+        path.append(symbol)
+        rate = Decimal(str(record["fee"]))
+        if not rate.is_finite() or not 0 <= rate <= 1_000_000 or rate != rate.to_integral_value():
+            raise ValueError("Invalid Alcor pool fee tier.")
+        fees.append(format(rate / 10_000, "f"))
+    if current != target:
+        raise ValueError("Alcor route has a different destination asset.")
+    return tuple(path), tuple(fees)
+
+
+def parse_route_quote(data, sender_token, receiver_token, amount, account, max_hops):
+    """Validate the public route before creating the transfer locally."""
+    source = sender_token["symbol"], wax_contract(sender_token)
+    target = receiver_token["symbol"], wax_contract(receiver_token)
+    from_precision, to_precision = token_precision(sender_token), token_precision(receiver_token)
+    try:
+        if any(not re.fullmatch(r"[A-Z]{1,7}", item[0]) for item in (source, target)):
+            raise ValueError("Unable to validate the WAX token symbol.")
+        if not re.fullmatch(r"[a-z1-5.]{1,12}", account):
+            raise ValueError("Unable to validate the swap recipient.")
+        swaps = data["swaps"]
+        if not isinstance(swaps, list) or len(swaps) != 1:
+            raise ValueError("The route must fit into one transfer.")
+        swap = swaps[0]
+        pools = _pool_route(swap["route"], max_hops)
+        if "route" in data and pools != _pool_route(data["route"], max_hops):
+            raise ValueError("Alcor returned conflicting pool paths.")
+
+        input_amount, input_symbol = swap["input"].split(" ")
+        output_amount, output_symbol = swap["output"].split(" ")
+        expected = _decimal(data["output"], to_precision)
+        minimum = _decimal(data["minReceived"], to_precision)
+        bound = (expected * (1 - SLIPPAGE_TOLERANCE)).quantize(
+            Decimal(1).scaleb(-to_precision), rounding=ROUND_DOWN)
+        if (input_symbol != source[0] or output_symbol != target[0]
+                or _decimal(input_amount, from_precision) != amount or _decimal(data["input"], from_precision) != amount
+                or _decimal(output_amount, to_precision) != expected or _decimal(swap["minReceived"], to_precision) != minimum
+                or not bound <= minimum <= expected):
+            raise ValueError("Alcor amounts do not match the requested swap.")
+
+        method, router_pools, receiver, minimum_asset, flags = swap["memo"].split("#")
+        minimum_value, memo_target = minimum_asset.split(" ")
+        if (method != "swapexactin" or _pool_route(router_pools.split(","), max_hops) != pools or flags != "0"
+                or receiver != account or memo_target != f"{target[0]}@{target[1]}"
+                or _decimal(minimum_value, to_precision) != minimum):
+            raise ValueError("Alcor returned an unsupported transfer.")
+
+        path, fee_tiers = _pool_details(data.get("pools"), pools, source, target)
+        pool_ids = ",".join(map(str, pools))
+        quantity = f"{amount:.{from_precision}f} {source[0]}"
+        memo = f"swapexactin#{pool_ids}#{account}#{minimum:.{to_precision}f} {target[0]}@{target[1]}#0"
+        return RouteQuote(pools, expected, minimum, quantity, memo, path, fee_tiers)
+    except (ArithmeticError, AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise SwapQuoteError("Alcor did not return a valid executable quote. Try again shortly.") from exc
+
+
+async def get_swap_quote(sender_token, receiver_token, amount, account, *, direct=False):
+    source = f'{sender_token["symbol"].lower()}-{wax_contract(sender_token)}'
+    target = f'{receiver_token["symbol"].lower()}-{wax_contract(receiver_token)}'
+    max_hops = 1 if direct else 3
+    params = {"trade_type": "EXACT_INPUT", "input": source, "output": target,
+              "amount": format(amount, "f"), "receiver": account, "maxHops": max_hops,
+              "slippage": format(SLIPPAGE_TOLERANCE * 100, "f"), "includePoolDetails": "true"}
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as session:
+            async with provider_request(session, "get", ALCOR_ROUTE_API, params=params, allow_redirects=False) as response:
+                if response.status == 404:
+                    message = "No direct pool is available. Try the best route." if direct else "Alcor found no route for this pair and amount."
+                    raise SwapQuoteError(message)
+                if response.status != 200:
+                    raise SwapQuoteError("Alcor could not quote this swap. Try another amount or try again later.")
+                data = await response.json()
+    except (aiohttp.ClientError, asyncio.TimeoutError, JSONDecodeError) as exc:
+        raise SwapQuoteError("Alcor's route service is temporarily unavailable.") from exc
+    return parse_route_quote(data, sender_token, receiver_token, amount, account, max_hops)
 
 
 async def get_currency_balance(account: str, contract: str, symbol: str) -> float:
@@ -95,7 +174,7 @@ async def get_currency_balance(account: str, contract: str, symbol: str) -> floa
     import aiohttp
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-            async with session.post(
+            async with provider_request(session, "post",
                 f"{WAX_RPC}/v1/chain/get_currency_balance",
                 json={"code": contract, "account": account, "symbol": symbol}
             ) as resp:

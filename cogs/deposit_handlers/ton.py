@@ -73,7 +73,7 @@ class TonDeposit(BaseDeposit):
                     f"Memo: `{memo}`\n"
                     f"[View on Tonviewer](https://tonviewer.com/transaction/{tx_hash})"
                 )
-                await self.notify_user(user_id, "TON", amount_ton, token_info, extra)
+                await self.notify_user(user_id, "TON", amount_ton, token_info, extra, tx_id=tx_hash)
                 await self.log_deposit(user_id, "TON", amount_ton, tx_hash, hot_address)
 
                 self.processed_txs.add(tx_hash)

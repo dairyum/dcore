@@ -1,3 +1,4 @@
+from tools.ratelimit import owner_cooldown
 # cogs/meme.py - /meme: a random crypto meme, generated with the exact same
 # Pollinations pipeline cogs/imagine.py already talks to. Reuses
 # Imagine.generate_image() directly instead of duplicating the API calls,
@@ -6,7 +7,6 @@
 # fun command, not a full /imagine session, so no paid-model cost applies.
 import discord
 from discord.ext import commands
-from discord import app_commands
 import io
 import random
 import logging
@@ -40,9 +40,8 @@ class Meme(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="meme", description="Generate a random crypto meme with AI")
-    @app_commands.describe(topic="Optional — steer the meme toward a coin or theme (e.g. Bitcoin, Doge)")
-    @commands.cooldown(1, IMAGINE_COOLDOWN_SECONDS, commands.BucketType.user)
+    @commands.command(name="meme", description="Generate a random crypto meme with AI")
+    @owner_cooldown(1, IMAGINE_COOLDOWN_SECONDS, commands.BucketType.user)
     async def meme(self, ctx: commands.Context, *, topic: str = None):
         imagine_cog = self.bot.get_cog("Imagine")
         if not imagine_cog:

@@ -1,0 +1,101 @@
+.task-nav { gap: 8px; }
+.task-nav-group { position: relative; }
+.task-nav-group > summary {
+  list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px;
+  min-height: 44px; padding: 0 12px; border-radius: 8px; color: #b4c2d1;
+  font-size: 14px; font-weight: 650;
+}
+.task-nav-group > summary::-webkit-details-marker { display: none; }
+.task-chevron { font-size: 10px; opacity: .65; }
+.task-nav-group > summary:hover, .task-nav-group[open] > summary { background: #182430; }
+.task-nav-group > summary.active, .task-link.active { color: #55dcf4; }
+.task-dropdown {
+  position: absolute; z-index: 30; top: calc(100% + 5px); left: 0; min-width: 185px;
+  background: #131d28; border: 1px solid #2c3b49; border-radius: 10px;
+  padding: 5px; box-shadow: 0 12px 28px #0006;
+}
+.task-link {
+  display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 8px 12px;
+  background: transparent; border: 0; border-radius: 7px; color: #b4c2d1;
+  font: inherit; font-size: 14px; text-decoration: none; cursor: pointer;
+}
+.task-link > i { width: 18px; text-align: center; }
+.task-link:hover, .task-link.active { background: #1b2b38; }
+.task-link:focus-visible, .task-nav-group > summary:focus-visible {
+  outline: 2px solid #b8d7e3; outline-offset: -2px;
+}
+.mobile-quick-nav { display: none; }
+.mobile-nav[hidden] { display: none; }
+.task-anchor { scroll-margin-top: 96px; }
+
+.account-workspace .panel, .nft-workspace .panel, .nft-workspace .stat-card {
+  background: #111a25;
+  border-color: #283543;
+  box-shadow: none;
+}
+.account-workspace .panel:hover, .nft-workspace .panel:hover, .nft-workspace .stat-card:hover {
+  border-color: #344555;
+  box-shadow: none;
+  transform: none;
+}
+.account-workspace .panel-title, .account-workspace .panel-title > i,
+.nft-workspace .panel-title, .nft-workspace .panel-title > i,
+.nft-workspace .stat-card .stat-value, .nft-workspace .stat-card .stat-icon {
+  color: #dce6ef;
+  text-shadow: none;
+}
+.account-workspace .account-overview {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 20px;
+  background: #172432; margin-bottom: 24px;
+}
+.account-portfolio { margin-inline-start: auto; text-align: end; min-width: 0; }
+.account-balance {
+  font-family: var(--font-display); font-size: clamp(30px, 4vw, 46px); font-weight: 750;
+  color: #f0f6fc; font-variant-numeric: tabular-nums; line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.account-workspace .btn-primary, .nft-workspace .btn-primary { box-shadow: none; }
+.nft-raffle-guide { margin-top: 24px; }
+.nft-raffle-guide h2 { margin: 0 0 10px; }
+.nft-raffle-guide p, .nft-store-note { color: #b4c2d1; margin: 0 0 16px; max-width: 68ch; }
+
+@media (max-width: 1080px) {
+  .mobile-quick-nav {
+    position: fixed; z-index: 1001; inset: auto 0 0; display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px;
+    padding: 4px 8px calc(4px + env(safe-area-inset-bottom));
+    background: #111a25; border-top: 1px solid #2c3b49;
+  }
+  .mobile-quick-nav .task-link {
+    flex-direction: column; justify-content: center; gap: 4px;
+    padding: 5px 2px; min-height: 48px; font-size: 12px;
+  }
+  .mobile-quick-nav button[aria-expanded="true"] { background: #1b2b38; }
+  .main-footer { margin-bottom: calc(58px + env(safe-area-inset-bottom)); }
+  .mobile-nav.open {
+    position: fixed; z-index: 1000; inset: auto 0 calc(58px + env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 85px - env(safe-area-inset-bottom));
+    overflow-y: auto; overscroll-behavior: contain;
+    background: #131d28; border-top: 1px solid #2c3b49;
+  }
+  .mobile-nav-backdrop.open { display: block; }
+  .mobile-task-group { padding: 10px var(--gutter); border-bottom: 1px solid #2c3b49; }
+  .mobile-task-group h2 { margin: 6px 12px; font-size: 13px; color: #dce6ef; }
+}
+@media (max-width: 520px) {
+  .account-portfolio { flex-basis: 100%; margin-inline-start: 0; text-align: start; }
+}
+.dcore-update {
+  position: fixed;
+  z-index: 10000;
+  right: 1rem;
+  bottom: calc(5rem + env(safe-area-inset-bottom));
+  padding: .75rem 1rem;
+  background: #12202d;
+  color: #a2f4f1;
+  border: 1px solid #457175;
+  border-radius: .75rem;
+  font: 600 .875rem Inter, sans-serif;
+  cursor: pointer;
+}
+.dcore-update:hover, .dcore-update:focus-visible { background: #203c49; }

@@ -1,11 +1,17 @@
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if __name__ == "__main__":
+    from start_all import entry, on_stop
+    entry("dashboard")
+
 from flask import Flask, jsonify, request, redirect, session, url_for, send_from_directory
 from flask_cors import CORS
 from flask_socketio import SocketIO, emit
-from pymongo import MongoClient
 from bson import ObjectId
-import certifi
-import os
 from dotenv import load_dotenv
+from tools.shared_database import PROJECT_ENV, open_database
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 import time
@@ -20,9 +26,12 @@ import json
 import re
 import struct
 import threading
-import eventlet
+from concurrent.futures import ThreadPoolExecutor
+from werkzeug.serving import make_server
+from tools.wax_prices import positive_price, wax_token_ids, token_price, pool_price, wax_cache_key
+from tools.ratelimit import is_cooldown_exempt
 
-load_dotenv()
+load_dotenv(PROJECT_ENV)
 
 DISCORD_CLIENT_ID = os.getenv("DISCORD_CLIENT_ID", "")
 DISCORD_CLIENT_SECRET = os.getenv("DISCORD_CLIENT_SECRET", "")
@@ -258,6 +267,27 @@ def api_user_dashboard():
     if not user:
         return jsonify({"error": "unauthorized"}), 401
     uid = user['user_id']
+    part = request.args.get("part", "")
+    if part == "history":
+        recent = list(db['transactions'].find({"user_id": uid}, {"_id": 0}).sort("timestamp", -1).limit(25))
+        return jsonify(recent_transactions=strip_nested(clean_mongo(recent)))
+    if part == "pending":
+        from tools.operation_receipts import STATUS, explorer_url, review_required
+        receipts = db['wallet_operation_receipts'].find(
+            {"user_id": uid, "status": {"$in": ["processing", "review"]}},
+            {"kind": 1, "amount": 1, "token": 1, "network": 1, "status": 1, "created": 1, "tx_id": 1},
+        ).sort("created", -1).limit(10)
+        return jsonify(operations=[{
+            "reference": str(row["_id"]), "kind": row["kind"], "amount": row["amount"], "token": row["token"],
+            "network": row["network"], "status": STATUS["review"] if review_required(row) else STATUS[row["status"]],
+            "created": row["created"].replace(tzinfo=timezone.utc).isoformat(),
+            "explorer_url": explorer_url(row["network"], row.get("tx_id")),
+        } for row in receipts])
+    if part not in ("", "summary", "mining"):
+        return jsonify(error="Unknown dashboard panel."), 400
+    if part == "mining":
+        row = db['mining'].find_one({'user_id': uid})
+        return jsonify(mining=_dashboard_mining(row), upgrade_defs=UPGRADE_DEFS)
     wallets_col = db['wallets']
     transactions_col = db['transactions']
     mining_col = db['mining']
@@ -293,19 +323,8 @@ def api_user_dashboard():
     recent_tx = list(transactions_col.find(
         {"user_id": uid},
         {"_id": 0}
-    ).sort("timestamp", -1).limit(25))
-    mining_doc = mining_col.find_one({'user_id': uid})
-    mining_stats = None
-    if mining_doc:
-        upgrades = mining_doc.get('upgrades', {})
-        mining_stats = {
-            'total_blocks': mining_doc.get('total_blocks', 0),
-            'streak': mining_doc.get('streak', 0),
-            'max_streak': mining_doc.get('max_streak', 0),
-            'last_mine_date': mining_doc.get('last_mine_date', ''),
-            'total_earned': mining_doc.get('total_earned', 0),
-            'upgrades': upgrades,
-        }
+    ).sort("timestamp", -1).limit(25)) if not part else []
+    mining_stats = _dashboard_mining(mining_col.find_one({'user_id': uid})) if not part else None
     deposit_addresses = {}
     if wallet:
         for chain_key in ['wax_account', 'evm_address', 'banano_account', 'tron_address', 'nano_address', 'solana_address']:
@@ -337,6 +356,18 @@ def api_user_dashboard():
         "level_ranks": LEVEL_RANKS,
         "upgrade_defs": UPGRADE_DEFS,
     })
+
+
+def _dashboard_mining(row):
+    if not row:
+        return None
+    stats = {field: row.get(field, default) for field, default in (
+        ('total_blocks', 0), ('streak', 0), ('max_streak', 0), ('last_mine_date', ''),
+        ('total_earned', 0),
+    )}
+    stats['upgrades'] = {key: level for key, level in (row.get('upgrades') or {}).items()
+                         if key in UPGRADE_DEFS}
+    return stats
 
 
 def _xp_for_level(level):
@@ -505,13 +536,13 @@ DISCORD_INVITE = os.getenv("DISCORD_INVITE", "https://discord.com/oauth2/authori
 SUPPORT_SERVER = os.getenv("SUPPORT_SERVER", "https://discord.gg/tempest")
 TOPGG_URL = os.getenv("TOPGG_URL", "https://top.gg/bot/1131700243071783013")
 
-mongo_client = MongoClient(os.getenv('MONGO_URI'), tlsCAFile=certifi.where())
-db = mongo_client[os.getenv('MONGO_DB', 'tempest')]
+db = open_database()
 
 ALCOR_WAX_TOKENS = {
     "WAX": "wax-eosio.token", "SHIT": "shit-meta33matrix", "DTX": "dtx-tempestgame1",
     "AGAR": "agar-token.agar", "HAZE": "haze-kushkings.gm", "BGT": "bgt-genie.bx",
     "NOVO": "novo-tokens.novo", "DTEM": "dtem-tempestgame1", "CTHULHU": "cthulhu-meta33matrix",
+    "TLM": "tlm-alien.worlds", "RUST": "rust-token.rust", "SHING": "shing-t.taco",
 }
 
 COINGECKO_IDS = {
@@ -523,17 +554,41 @@ COINGECKO_IDS = {
 price_cache = {}
 
 
-def fetch_wax_price(symbol):
-    slug = ALCOR_WAX_TOKENS.get(symbol.upper())
+def fetch_wax_price(symbol, contract=None):
+    slug, address = wax_token_ids(symbol, contract, ALCOR_WAX_TOKENS)
     if not slug:
         return None, None
     try:
         r = requests.get(f"https://wax.alcor.exchange/api/v2/tokens/{slug}", timeout=8)
         if r.status_code == 200:
             d = r.json()
-            price = float(d.get('usd_price', 0))
+            price = positive_price(d.get('usd_price'))
             change = d.get('change24')
-            return price, float(change) if change is not None else None
+            if price:
+                try:
+                    change = float(change) if change is not None else None
+                    if change is not None and not math.isfinite(change):
+                        change = None
+                except (TypeError, ValueError):
+                    change = None
+                return price, change
+    except Exception:
+        pass
+    url = f"https://api.geckoterminal.com/api/v2/networks/wax/tokens/{address}"
+    try:
+        r = requests.get(url, timeout=8)
+        if r.status_code == 200:
+            price = token_price(r.json())
+            if price:
+                return price, None
+    except Exception:
+        pass
+    try:
+        r = requests.get(f"{url}/pools", timeout=8)
+        if r.status_code == 200:
+            price, change = pool_price(r.json(), address)
+            if price:
+                return price, change
     except Exception:
         pass
     return None, None
@@ -561,14 +616,17 @@ def get_all_prices():
     for t in token_list:
         sym = t.get('symbol', '')
         key = f"{t.get('blockchain', '')}:{sym}"
+        if t.get('blockchain') == 'wax':
+            key = wax_cache_key(sym, t.get('contract_address') or t.get('contract'), ALCOR_WAX_TOKENS)
         cached = price_cache.get(key)
-        if cached and (now - cached['ts']) < 3600:
+        ttl = 3600 if cached and positive_price(cached['price']) else 45
+        if cached and (now - cached['ts']) < ttl:
             prices.append(cached)
             continue
         price = None
         change = None
         if t.get('blockchain') == 'wax':
-            price, change = fetch_wax_price(sym)
+            price, change = fetch_wax_price(sym, t.get('contract_address') or t.get('contract'))
         elif sym in COINGECKO_IDS:
             price, change = fetch_coingecko_price(COINGECKO_IDS[sym])
         elif t.get('contract_address'):
@@ -593,8 +651,7 @@ def get_all_prices():
             'change_24h': round(change, 2) if change is not None else None,
             'ts': now,
         }
-        if price is not None:
-            price_cache[key] = entry
+        price_cache[key] = entry
         prices.append(entry)
     return prices
 
@@ -621,6 +678,7 @@ COMMAND_SECTIONS = {
             "deposit": {"desc": "Get your deposit address", "example": "/deposit WAX"},
             "withdraw": {"desc": "Withdraw tokens to external wallet", "example": "/withdraw WAX 10 address"},
             "tip": {"desc": "Send tokens to another user, role or group", "example": "/tip @user 10 DTEM"},
+            "tipdm [on|off|status]": {"desc": "Toggle incoming tip DMs across all servers, including anonymous tips; channel mentions stay enabled", "example": "/tipdm off"},
             "tipa": {"desc": "Send an anonymous tip", "example": "/tipa @user 5 WAX"},
             "tiprain": {"desc": "Start a token rain event (admin)", "example": "/tiprain"},
             "faucet": {"desc": "Claim free random tokens (1h cooldown)", "example": "/faucet"},
@@ -640,9 +698,9 @@ COMMAND_SECTIONS = {
             "mine_compare": {"desc": "Compare mining stats with another user", "example": "/mine_compare @user"},
             "mine_streak": {"desc": "View your mining streak", "example": "/mine_streak"},
             "mine_leaderboard": {"desc": "View top miners", "example": "/mine_leaderboard"},
-            "mine_upgrades": {"desc": "View available mining upgrades", "example": "/mine_upgrades"},
-            "mine_upgrade": {"desc": "Buy a specific upgrade", "example": "/mine_upgrade efficiency"},
-            "minedash": {"desc": "Open the interactive mining dashboard", "example": "/minedash"},
+            "mine_upgrades": {"desc": "Compare GPU, CPU, RAM and cooling levels and their next upgrade prices in NOVO", "example": "/mine_upgrades"},
+            "mine_upgrade": {"desc": "Preview and install a virtual PC component with NOVO", "example": "/mine_upgrade CPU"},
+            "minedash": {"desc": "Open the mining workshop to craft decor, inspect rare trophies, or download a postcard", "example": "/minedash"},
             "mine_config": {"desc": "Configure server mining rewards (admin)", "example": "/mine_config"},
             "mine_config_reset": {"desc": "Reset server mining to default random (admin)", "example": "/mine_config_reset"},
         }
@@ -665,11 +723,29 @@ COMMAND_SECTIONS = {
             "reports": {"desc": "View recent reports (mod)", "example": "/reports"},
             "reportmanage": {"desc": "Handle a report (mod)", "example": "/reportmanage"},
             "announce": {"desc": "Send a styled announcement (mod)", "example": "/announce"},
+            "cinema start": {"desc": "Start a synchronized YouTube watch party and open its web room", "example": "/cinema start"},
+            "academy": {"desc": "Learn through six modules, quizzes and a graduation NFT", "example": "/academy"},
+            "academy lesson / quiz": {"desc": "Read an unlocked module or take its quiz", "example": "/academy lesson 1"},
+            "academy progress / leaderboard": {"desc": "View saved progress and Academy XP rankings", "example": "/academy progress"},
+            "academy certificate / claim": {"desc": "Show your completion card and claim a stocked WAX certificate NFT", "example": "/academy certificate"},
+            "academy verify": {"desc": "Check a DCORE course completion record", "example": "/academy verify DCORE-<certificate-id>"},
+            "academy stock": {"desc": "Bot owner: donate a deposited certificate NFT to graduation stock", "example": "/academy stock 1099511627776"},
+            "scamtest start": {"desc": "Practice spotting phishing in fictional interactive scenarios", "example": "/scamtest start support"},
+            "scamtest progress": {"desc": "View completed phishing training scenarios", "example": "/scamtest progress"},
+            "cinema add": {"desc": "Add a YouTube video to the watch queue", "example": "/cinema add https://youtu.be/M7lc1UVf-VE"},
+            "cinema queue": {"desc": "View the shared queue and voting menu", "example": "/cinema queue"},
+            "cinema vote": {"desc": "Vote for the next video by queue number", "example": "/cinema vote 2"},
+            "cinema next / pause / resume / stop": {"desc": "Host controls for shared playback", "example": "/cinema next"},
+            "radio start": {"desc": "Play the shared radio playlist in your voice channel", "example": "/radio start"},
+            "radio add": {"desc": "Add a YouTube track to the playlist", "example": "/radio add https://youtu.be/M7lc1UVf-VE"},
+            "radio queue": {"desc": "Show the playlist and hourly DJ rotation", "example": "/radio queue"},
+            "radio join / leave": {"desc": "Join or leave the DJ lineup", "example": "/radio join"},
+            "radio choose": {"desc": "Current DJ: pick the next queued track", "example": "/radio choose 2"},
+            "radio next / pause / resume / stop": {"desc": "Playback controls for the host and current DJ", "example": "/radio next"},
             "giveaway": {"desc": "Start a token giveaway with auto draw (admin)", "example": "/giveaway DTEM 100 1 10"},
             "hug": {"desc": "Give someone a warm hug with a GIF", "example": "/hug @user"},
             "pet": {"desc": "Pet someone gently with a GIF", "example": "/pet @user"},
             "kiss": {"desc": "Send a kiss to someone with a GIF", "example": "/kiss @user"},
-            "search": {"desc": "Search the web with sources and AI summary", "example": "/search bitcoin"},
             "socialconfig suggestions": {"desc": "Set the suggestions channel (admin)", "example": "/socialconfig suggestions"},
             "socialconfig reports": {"desc": "Set the reports channel (admin)", "example": "/socialconfig reports"},
             "socialconfig poll_expiry": {"desc": "Set poll expiry in hours (admin)", "example": "/socialconfig poll_expiry"},
@@ -731,6 +807,10 @@ COMMAND_SECTIONS = {
         "description": "Server moderation tools and protections",
         "icon": "fa-shield-halved",
         "commands": {
+            "protect": {"desc": "Show anti-scam protections status", "example": "/protect"},
+            "protect toggle": {"desc": "Enable/disable a protection (admin)", "example": "/protect toggle phishing true"},
+            "protect all": {"desc": "Enable/disable all protections (admin)", "example": "/protect all true"},
+            "protect_stats": {"desc": "Threats blocked in the last 30 days", "example": "/protect_stats"},
             "purge": {"desc": "Delete a number of messages (mod)", "example": "/purge 20"},
             "kick": {"desc": "Kick a member from the server (mod)", "example": "/kick @user"},
             "ban": {"desc": "Ban a member from the server (mod)", "example": "/ban @user"},
@@ -764,79 +844,16 @@ COMMAND_SECTIONS = {
             "verify post": {"desc": "Post the verification embed (admin)", "example": "/verify post"},
         }
     },
-    "dev": {
-        "name": "Developer Tools",
-        "description": "Git, registries, networking and utility commands for developers",
-        "icon": "fa-code",
-        "commands": {
-            "github user": {"desc": "View a GitHub user profile", "example": "/github user Kilo-Org"},
-            "github repo": {"desc": "View GitHub repository info", "example": "/github repo Kilo-Org/kilocode"},
-            "github trending": {"desc": "Trending GitHub repositories this week", "example": "/github trending python"},
-            "registry npm": {"desc": "Search an npm package", "example": "/registry npm express"},
-            "registry pypi": {"desc": "Search a Python package on PyPI", "example": "/registry pypi requests"},
-            "registry docker": {"desc": "Search Docker Hub images", "example": "/registry docker nginx"},
-            "net http": {"desc": "Make an HTTP request to an endpoint", "example": "/net http GET https://example.com"},
-            "net headers": {"desc": "Inspect HTTP response headers of a URL", "example": "/net headers https://example.com"},
-            "net dns": {"desc": "DNS lookup (A, AAAA, MX, NS, TXT, CNAME)", "example": "/net dns example.com"},
-            "net whois": {"desc": "WHOIS / ownership info for a domain", "example": "/net whois example.com"},
-            "net ssl": {"desc": "Inspect the SSL/TLS certificate of a domain", "example": "/net ssl example.com"},
-            "net domain": {"desc": "General domain info (WHOIS + DNS + IP)", "example": "/net domain example.com"},
-            "net ip": {"desc": "Public IP / location info", "example": "/net ip 8.8.8.8"},
-            "net statuscode": {"desc": "Explain an HTTP status code", "example": "/net statuscode 404"},
-            "code base64": {"desc": "Encode or decode Base64", "example": "/code base64 encode hello"},
-            "code hash": {"desc": "Compute a hash of text", "example": "/code hash sha256 hello"},
-            "code uuid": {"desc": "Generate a random UUID", "example": "/code uuid"},
-            "code timestamp": {"desc": "Convert Unix timestamp to date / Discord format", "example": "/code timestamp 1700000000"},
-            "code cron": {"desc": "Explain a cron expression and show next runs", "example": "/code cron */10 * * * *"},
-            "code json_format": {"desc": "Format / validate a JSON string", "example": "/code json_format {\"a\":1}"},
-            "convert url_encode": {"desc": "URL-encode a string", "example": "/convert url_encode hello world"},
-            "convert url_decode": {"desc": "URL-decode a string", "example": "/convert url_decode hello%20world"},
-            "convert html_escape": {"desc": "Escape a string for HTML", "example": "/convert html_escape <b>hi</b>"},
-            "convert jwt_decode": {"desc": "Decode a JWT (not validated)", "example": "/convert jwt_decode header.payload"},
-            "convert json_yaml": {"desc": "Convert JSON to YAML", "example": "/convert json_yaml {\"a\":1}"},
-            "convert yaml_json": {"desc": "Convert YAML to JSON", "example": "/convert yaml_json a: 1"},
-            "convert xml_json": {"desc": "Convert XML to JSON", "example": "/convert xml_json <a>x</a>"},
-            "convert csv_json": {"desc": "Convert CSV to JSON", "example": "/convert csv_json a,b\\n1,2"},
-            "convert color_convert": {"desc": "Convert HEX/RGB/HSL color", "example": "/convert color_convert #ff5733"},
-            "convert px_rem": {"desc": "Convert px/rem (base 16)", "example": "/convert px_rem 16"},
-            "format minify": {"desc": "Minify JSON or CSS", "example": "/format minify {\"a\": 1}"},
-            "format beautify": {"desc": "Format JSON code", "example": "/format beautify {\"a\":1}"},
-            "format diff": {"desc": "Differences between two texts", "example": "/format diff abc abc"},
-            "format regex_test": {"desc": "Test a regex against text", "example": "/format regex_test \\\\d+ abc123"},
-            "format sql_format": {"desc": "Format an SQL query", "example": "/format sql_format select * from t"},
-            "format markdown_preview": {"desc": "Live Markdown preview", "example": "/format markdown_preview **bold**"},
-            "format dockerfile_check": {"desc": "Review a Dockerfile for issues", "example": "/format dockerfile_check FROM python:3.12"},
-            "format env_check": {"desc": "Validate a .env format (no secrets shown)", "example": "/format env_check A=1"},
-            "sys chmod": {"desc": "Convert & explain Linux permissions", "example": "/sys chmod 755"},
-            "sys subnet": {"desc": "Calculate subnet info", "example": "/sys subnet 192.168.1.0/24"},
-            "sys ports": {"desc": "Look up common ports/services", "example": "/sys ports 3306"},
-            "sys mime": {"desc": "Look up a file MIME type", "example": "/sys mime pdf"},
-            "sys useragent": {"desc": "Analyze a User-Agent string", "example": "/sys useragent Mozilla/5.0..."},
-            "site": {"desc": "Website info (online, response, HTTPS, SSL)", "example": "/site github.com"},
-            "monitor add": {"desc": "Start monitoring a website", "example": "/monitor add https://example.com"},
-            "monitor remove": {"desc": "Stop monitoring a website", "example": "/monitor remove example.com"},
-            "monitor list": {"desc": "List monitored websites", "example": "/monitor list"},
-            "monitor stats": {"desc": "Uptime stats for a monitored site", "example": "/monitor stats example.com"},
-            "monitor status": {"desc": "Current status of all monitored sites", "example": "/monitor status"},
-            "weather": {"desc": "Current weather for a city", "example": "/weather Madrid"},
-            "search": {"desc": "Search the web with AI summary", "example": "/search bitcoin"},
-            "license": {"desc": "Explain a software license", "example": "/license MIT"},
-            "protect": {"desc": "Show anti-scam protections status", "example": "/protect"},
-            "protect toggle": {"desc": "Enable/disable a protection (admin)", "example": "/protect toggle phishing true"},
-            "protect all": {"desc": "Enable/disable all protections (admin)", "example": "/protect all true"},
-            "protect_stats": {"desc": "Threats blocked in the last 30 days", "example": "/protect_stats"},
-        }
-    },
     "nft": {
         "name": "NFTs",
         "description": "Deposit, trade and manage WAX NFTs — any collection welcome",
         "icon": "fa-palette",
         "commands": {
-            "nft deposit": {"desc": "Get your WAX NFT deposit memo (any collection)", "example": "/nft deposit"},
+            "nft deposit": {"desc": "Get your permanent WAX NFT memo. Reuse it for each transfer to the vault.", "example": "/nft deposit"},
             "nft balance": {"desc": "View your NFT collection", "example": "/nft balance"},
             "nft info": {"desc": "Look up a specific NFT", "example": "/nft info 1099511627776"},
-            "nft claim": {"desc": "Claim an unassigned NFT deposit", "example": "/nft claim 1099511627776"},
-            "nft pending": {"desc": "See unclaimed NFT deposits", "example": "/nft pending"},
+            "nft claim": {"desc": "Recheck a deposit by asset ID. The transfer memo must match your account.", "example": "/nft claim 1099511627776"},
+            "nft pending": {"desc": "Check your own pending NFT deposits", "example": "/nft pending"},
             "nft withdraw": {"desc": "Send an NFT to an external WAX wallet", "example": "/nft withdraw 1099511627776 wax.address"},
             "nft collections": {"desc": "See which collections are blocked, if any", "example": "/nft collections"},
             "nft sell": {"desc": "List one of your NFTs for sale on the marketplace", "example": "/nft sell 1099511627776 50 DTEM"},
@@ -919,7 +936,7 @@ COMMAND_SECTIONS = {
     },
     "community": {
         "name": "Community",
-        "description": "Welcome messages and birthdays for this server",
+        "description": "Server onboarding, feedback, exhibitions and roles",
         "icon": "fa-cake-candles",
         "commands": {
             "welcome setup": {"desc": "Configure welcome messages for new members (admin)", "example": "/welcome setup #general"},
@@ -941,6 +958,9 @@ COMMAND_SECTIONS = {
 }
 
 
+@app.route('/overlay/tips')
+@app.route('/telegram')
+@app.route('/cinema/<path:subpath>')
 @app.route('/')
 @app.route('/commands')
 @app.route('/docs')
@@ -949,12 +969,13 @@ COMMAND_SECTIONS = {
 @app.route('/mining')
 @app.route('/leaderboards')
 @app.route('/support')
+@app.route('/status')
 @app.route('/dashboard')
+@app.route('/nfts')
+@app.route('/creators/<subpath>')
+@app.route('/server-settings')
 @app.route('/login')
 @app.route('/embed-builder')
-@app.route('/explore')
-@app.route('/explore/tx/<path:subpath>')
-@app.route('/explore/block/<path:subpath>')
 @app.route('/verify')
 @app.route('/verify/<path:subpath>')
 def spa_index(subpath=None):
@@ -1162,6 +1183,14 @@ def api_mining():
 
 @app.route('/api/commands')
 def api_commands():
+    from tools.community_feature_commands import COMMUNITY_FEATURE_COMMANDS
+    from tools.retired_commands import is_retired_command
+    community = COMMAND_SECTIONS["community"]
+    catalog = {**COMMAND_SECTIONS, "community": {**community, "commands": {
+        **community["commands"],
+        **{name.split(" [", 1)[0].split(" <", 1)[0]: {"desc": entry["desc"], "example": "/" + entry["example"]}
+           for name, entry in COMMUNITY_FEATURE_COMMANDS.items()},
+    }}}
     command_usage_col = db['command_usage']
     seven_days_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
 
@@ -1181,7 +1210,7 @@ def api_commands():
         return total, week
 
     sections_out = {}
-    for key, cat in COMMAND_SECTIONS.items():
+    for key, cat in catalog.items():
         cmds = {}
         total_cat = 0
         for cname, info in cat.get("commands", {}).items():
@@ -1203,19 +1232,20 @@ def api_commands():
     sections_ordered = dict(sorted(sections_out.items(), key=lambda kv: kv[1]["total_usage"], reverse=True))
 
     known = set()
-    for cat in COMMAND_SECTIONS.values():
+    for cat in catalog.values():
         for cname in cat.get("commands", {}):
             known.add(cname.split(" ")[0].lower())
 
     popular_missing = [
         {"command": c, "total": u}
         for c, u in sorted(usage_map.items(), key=lambda kv: kv[1], reverse=True)
-        if c.lower() not in known
+        if c.split(" ")[0].lower() not in known and not is_retired_command(c)
     ][:10]
 
     top_commands = [
         {"command": c, "total": u}
         for c, u in sorted(usage_map.items(), key=lambda kv: kv[1], reverse=True)
+        if not is_retired_command(c)
     ][:20]
 
     tx_daily = list(command_usage_col.aggregate([
@@ -1427,7 +1457,8 @@ def api_leaderboards():
         ]))
         total = agg_total[0]['total'] if agg_total else 0
         entries = list(vouches_col.aggregate([
-            {"$group": {"_id": "$receiver_id", "vouch_count": {"$sum": 1}}},
+            {"$group": {"_id": {"receiver": "$receiver_id", "giver": "$giver_id"}}},
+            {"$group": {"_id": "$_id.receiver", "vouch_count": {"$sum": 1}}},
             {"$sort": {"vouch_count": -1}},
             {"$skip": skip},
             {"$limit": per_page}
@@ -1491,251 +1522,6 @@ def api_tokens():
     return jsonify({
         "tokens": strip_nested(clean_mongo(tokens)),
         "chains": dict(chains),
-    })
-
-
-FINAL_CONFIRMATIONS = 10
-
-
-def _network_height():
-    doc = db['mining'].find_one({"_id": "last_block"}, {"block_number": 1})
-    bn = (doc or {}).get("block_number")
-    return int(bn) if isinstance(bn, (int, float)) else 0
-
-
-def _confirmations_for(tx, height):
-    bn = tx.get("block_number")
-    if bn is None:
-        return 0
-    try:
-        return max(1, int(height) - int(bn) + 1)
-    except (TypeError, ValueError):
-        return 0
-
-
-def _attach_confirmations(tx, height):
-    tx = dict(tx)
-    confs = _confirmations_for(tx, height)
-    tx["confirmations"] = confs
-    tx["final_confirmations"] = FINAL_CONFIRMATIONS
-    if confs >= FINAL_CONFIRMATIONS:
-        tx["confirmations_status"] = "final"
-    elif confs > 0:
-        tx["confirmations_status"] = "confirmed"
-    else:
-        tx["confirmations_status"] = "pending"
-    return tx
-
-
-@app.route('/api/explore')
-def api_explore():
-    mining_col = db['mining']
-    transactions_col = db['transactions']
-    try:
-        page = max(1, int(request.args.get('page', 1)))
-    except (ValueError, TypeError):
-        page = 1
-    per_page = 25
-    skip = (page - 1) * per_page
-
-    global_stats = mining_col.find_one({"_id": "global_stats"}) or {}
-    total_blocks = global_stats.get("total_blocks", 0)
-
-    blocks = list(mining_col.find(
-        {"block_number": {"$exists": True}, "_id": {"$regex": "^block:"}},
-        {"_id": 0}
-    ).sort("block_number", -1).skip(skip).limit(per_page))
-
-    total_block_docs = mining_col.count_documents({"block_number": {"$exists": True}, "_id": {"$regex": "^block:"}})
-    total_pages = max(1, (total_block_docs + per_page - 1) // per_page)
-
-    latest_tx = list(transactions_col.find(
-        {"tx_hash": {"$exists": True}},
-        {"_id": 0}
-    ).sort("timestamp_epoch", -1).limit(10))
-
-    last_block = mining_col.find_one({"_id": "last_block"}) or {}
-
-    return jsonify({
-        "chain_id": "dtempest-chain-v1",
-        "chain_version": 1,
-        "total_blocks": total_blocks,
-        "network_height": _network_height(),
-        "total_transactions": transactions_col.count_documents({"tx_hash": {"$exists": True}}),
-        "last_block_hash": last_block.get("hash", "0" * 64),
-        "blocks": clean_mongo(blocks),
-        "latest_tx": clean_mongo(latest_tx),
-        "page": page,
-        "total_pages": total_pages,
-    })
-
-
-@app.route('/api/explore/tx/<tx_hash>')
-def api_explore_tx(tx_hash):
-    transactions_col = db['transactions']
-    mining_col = db['mining']
-
-    tx = transactions_col.find_one({"tx_hash": tx_hash}, {"_id": 0})
-    if not tx:
-        return jsonify({"error": "Transaction not found"}), 404
-
-    block_number = tx.get("block_number")
-    block = mining_col.find_one({"_id": f"block:{block_number}"}, {"_id": 0}) if block_number is not None else None
-
-    prev_block = mining_col.find_one({"_id": f"block:{block_number - 1}"}, {"_id": 0, "hash": 1}) if block_number is not None and block_number > 0 else None
-    next_doc = mining_col.find_one({"_id": {"$regex": "^block:"}, "block_number": {"$gt": block_number}}, {"_id": 0, "hash": 1, "block_number": 1}, sort=[("block_number", 1)]) if block_number is not None else None
-
-    height = _network_height()
-
-    return jsonify({
-        "tx": _attach_confirmations(tx, height),
-        "block": clean_mongo(block) if block else None,
-        "network_height": height,
-        "nav": {
-            "prev_block_hash": prev_block.get("hash") if prev_block else None,
-            "next_block_hash": next_doc.get("hash") if next_doc else None,
-        }
-    })
-
-
-@app.route('/api/explore/block/<int:block_number>')
-def api_explore_block(block_number):
-    mining_col = db['mining']
-    transactions_col = db['transactions']
-
-    block = mining_col.find_one({"_id": f"block:{block_number}"}, {"_id": 0})
-    if not block:
-        return jsonify({"error": "Block not found"}), 404
-
-    tx_hashes = block.get("transactions", [])
-    txs = list(transactions_col.find({"tx_hash": {"$in": tx_hashes}}, {"_id": 0}))
-
-    prev_block = mining_col.find_one({"_id": f"block:{block_number - 1}"}, {"_id": 0, "hash": 1}) if block_number > 0 else None
-    next_doc = mining_col.find_one({"_id": {"$regex": "^block:"}, "block_number": {"$gt": block_number}}, {"_id": 0, "hash": 1, "block_number": 1}, sort=[("block_number", 1)])
-
-    miner_wallet = db['wallets'].find_one({"user_id": block.get("miner", "")}, {"level": 1}) or {}
-    height = _network_height()
-    block_conf = _confirmations_for(block, height)
-
-    return jsonify({
-        "block": clean_mongo(block),
-        "transactions": clean_mongo(txs),
-        "miner_level": miner_wallet.get("level", 1),
-        "confirmations": block_conf,
-        "final_confirmations": FINAL_CONFIRMATIONS,
-        "confirmations_status": "final" if block_conf >= FINAL_CONFIRMATIONS else ("confirmed" if block_conf > 0 else "pending"),
-        "network_height": height,
-        "nav": {
-            "prev_block_hash": prev_block.get("hash") if prev_block else None,
-            "prev_block_number": block_number - 1 if prev_block else None,
-            "next_block_hash": next_doc.get("hash") if next_doc else None,
-            "next_block_number": next_doc.get("block_number") if next_doc else None,
-        }
-    })
-
-
-@app.route('/api/explore/latest')
-def api_explore_latest():
-    mining_col = db['mining']
-    transactions_col = db['transactions']
-
-    latest_blocks = list(mining_col.find(
-        {"block_number": {"$exists": True}, "_id": {"$regex": "^block:"}},
-        {"_id": 0, "block_number": 1, "hash": 1, "prev_hash": 1, "timestamp": 1, "timestamp_epoch": 1, "miner": 1, "tx_count": 1, "reward": 1, "nonce": 1}
-    ).sort("block_number", -1).limit(20))
-
-    latest_tx = list(transactions_col.find(
-        {"tx_hash": {"$exists": True}},
-        {"_id": 0}
-    ).sort("timestamp_epoch", -1).limit(20))
-
-    global_stats = mining_col.find_one({"_id": "global_stats"}) or {}
-    last_block = mining_col.find_one({"_id": "last_block"}) or {}
-
-    return jsonify({
-        "total_blocks": global_stats.get("total_blocks", 0),
-        "total_transactions": transactions_col.count_documents({"tx_hash": {"$exists": True}}),
-        "last_block_hash": last_block.get("hash", "0" * 64),
-        "latest_blocks": clean_mongo(latest_blocks),
-        "latest_tx": clean_mongo(latest_tx),
-    })
-
-
-@app.route('/api/explore/search', methods=['POST'])
-def api_explore_search():
-    data = request.get_json(silent=True) or {}
-    query = str(data.get("query", "")).strip()
-    if not query:
-        return jsonify({"error": "Empty query"}), 400
-
-    mining_col = db['mining']
-    transactions_col = db['transactions']
-
-    if query.startswith("0x"):
-        query = query[2:]
-
-    if len(query) == 64:
-        tx = transactions_col.find_one({"tx_hash": query}, {"_id": 0, "tx_hash": 1})
-        if tx:
-            return jsonify({"type": "tx", "hash": tx["tx_hash"]})
-        block = mining_col.find_one({"_id": {"$regex": "^block:"}, "hash": query}, {"_id": 0, "block_number": 1})
-        if block:
-            return jsonify({"type": "block", "block_number": block["block_number"]})
-
-    try:
-        bn = int(query)
-        block = mining_col.find_one({"_id": f"block:{bn}"}, {"_id": 0, "block_number": 1})
-        if block:
-            return jsonify({"type": "block", "block_number": bn})
-    except ValueError:
-        pass
-
-    tx = transactions_col.find_one({"user_id": query, "tx_hash": {"$exists": True}}, {"_id": 0, "tx_hash": 1})
-    if tx:
-        return jsonify({"type": "user", "user_id": query})
-
-    return jsonify({"type": "none"})
-
-
-@app.route('/api/explore/txs')
-def api_explore_txs():
-    transactions_col = db['transactions']
-    tx_type = request.args.get('type', None)
-    user_id = request.args.get('user_id', None)
-    try:
-        page = max(1, int(request.args.get('page', 1)))
-    except (ValueError, TypeError):
-        page = 1
-    per_page = 25
-    skip = (page - 1) * per_page
-
-    query_filter = {"tx_hash": {"$exists": True}}
-    if tx_type:
-        query_filter["type"] = tx_type
-    if user_id:
-        query_filter["user_id"] = user_id
-
-    total = transactions_col.count_documents(query_filter)
-    total_pages = max(1, (total + per_page - 1) // per_page)
-
-    txs = list(transactions_col.find(
-        query_filter, {"_id": 0}
-    ).sort("timestamp_epoch", -1).skip(skip).limit(per_page))
-
-    type_counts = {}
-    for t in ["mine", "faucet", "vote", "tip", "tipa", "tiprain", "upgrade", "boost"]:
-        type_counts[t] = transactions_col.count_documents({"type": t, "tx_hash": {"$exists": True}})
-
-    height = _network_height()
-    txs = [_attach_confirmations(t, height) for t in txs]
-
-    return jsonify({
-        "transactions": clean_mongo(txs),
-        "network_height": height,
-        "page": page,
-        "total_pages": total_pages,
-        "total": total,
-        "type_counts": type_counts,
     })
 
 
@@ -1997,7 +1783,7 @@ def api_embed_channels():
     for g in guilds:
         channels = _get_guild_text_channels(g['id'])
         if channels:
-            all_channels.extend(channels)
+            all_channels.extend([{**channel, "guild_id": g["id"], "guild_name": g["name"]} for channel in channels])
     return jsonify({"channels": all_channels})
 
 
@@ -2011,6 +1797,8 @@ def api_embed_send():
         return jsonify({"error": "Bot token not configured"}), 503
 
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(error='Invalid message data.'), 400
     channel_id = data.get('channel_id', '')
     if not channel_id:
         return jsonify({"error": "channel_id is required"}), 400
@@ -2026,53 +1814,29 @@ def api_embed_send():
     payload = {}
     content = data.get('content', '')
     if content:
-        payload['content'] = str(content)[:2000]
+        if not isinstance(content, str) or len(content.encode('utf-16-le')) // 2 > 2000:
+            return jsonify(error='Message content must be text within 2,000 characters.'), 400
+        payload['content'] = content
     embeds_data = data.get('embeds', [])
     if embeds_data:
-        clean_embeds = []
-        for e in embeds_data:
-            clean_e = {}
-            if e.get('title'):
-                clean_e['title'] = str(e['title'])[:256]
-            if e.get('description'):
-                clean_e['description'] = str(e['description'])[:4096]
-            if e.get('url'):
-                clean_e['url'] = str(e['url'])
-            if isinstance(e.get('color'), int) and 0 <= e['color'] <= 0xFFFFFF:
-                clean_e['color'] = e['color']
-            if e.get('timestamp'):
-                clean_e['timestamp'] = datetime.now(timezone.utc).isoformat()
-            if e.get('image', {}).get('url'):
-                clean_e['image'] = {"url": str(e['image']['url'])}
-            if e.get('thumbnail', {}).get('url'):
-                clean_e['thumbnail'] = {"url": str(e['thumbnail']['url'])}
-            if e.get('author', {}).get('name'):
-                author = {"name": str(e['author']['name'])[:256]}
-                if e['author'].get('url'):
-                    author['url'] = str(e['author']['url'])
-                if e['author'].get('icon_url'):
-                    author['icon_url'] = str(e['author']['icon_url'])
-                clean_e['author'] = author
-            if e.get('footer', {}).get('text'):
-                footer = {"text": str(e['footer']['text'])[:2048]}
-                if e['footer'].get('icon_url'):
-                    footer['icon_url'] = str(e['footer']['icon_url'])
-                clean_e['footer'] = footer
-            if e.get('fields'):
-                fields = []
-                for f in e['fields'][:25]:
-                    fields.append({
-                        "name": str(f.get('name', '\u200b'))[:256],
-                        "value": str(f.get('value', '\u200b'))[:1024],
-                        "inline": bool(f.get('inline', False))
-                    })
-                clean_e['fields'] = fields
-            if clean_e:
-                clean_embeds.append(clean_e)
-        if clean_embeds:
-            payload['embeds'] = clean_embeds
+        from tools.embed_payload import normalize_embed, text_length
+        if not isinstance(embeds_data, list) or len(embeds_data) > 10:
+            return jsonify(error='A message supports up to 10 embeds.'), 400
+        try:
+            payload['embeds'] = [normalize_embed(embed) for embed in embeds_data]
+            total = sum(text_length(embed.get('title', '')) + text_length(embed.get('description', ''))
+                        + text_length(embed.get('author', {}).get('name', ''))
+                        + text_length(embed.get('footer', {}).get('text', ''))
+                        + sum(text_length(field['name']) + text_length(field['value']) for field in embed.get('fields', []))
+                        for embed in payload['embeds'])
+            if total > 6000:
+                raise ValueError('Combined embed text exceeds 6,000 characters.')
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+    # Drafts and previews never turn user/model text into accidental mass pings.
+    payload['allowed_mentions'] = {'parse': []}
 
-    if not payload:
+    if not payload.get("content") and not payload.get("embeds"):
         return jsonify({"error": "Empty message — provide content or embed data"}), 400
 
     try:
@@ -2188,6 +1952,8 @@ def _serialize_rolemenu(d):
         "roles": d.get("roles", []),
         "channel_id": d.get("channel_id"),
         "posted": bool(d.get("posted")),
+        "exclusive": bool(d.get("exclusive")),
+        "required_role": str(d["required_role"]) if d.get("required_role") else None,
     }
 
 
@@ -2612,6 +2378,21 @@ def api_verify_confirm(token):
     return jsonify({"status": "error", "error": "Bot token not configured - role must be assigned manually", "guild_name": guild_name, "user_name": user_name}), 503
 
 
+@app.route('/api/creators/<creator_id>')
+def api_creator_profile(creator_id):
+    from tools.creator_profile import creator_profile
+    page = request.args.get("page", default=1, type=int)
+    collection = request.args.get("collection") or None
+    if not 1 <= page <= 500 or (collection and len(collection) > 40):
+        return jsonify({"error": "invalid filters"}), 400
+    result = creator_profile(db, creator_id, page, collection)
+    if result is None:
+        return jsonify({"error": "creator not found"}), 404
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.route('/api/user/nfts')
 def api_user_nfts():
     user = get_current_user()
@@ -2622,13 +2403,24 @@ def api_user_nfts():
     nfts_col = db['user_nfts']
     marketplace_col = db['nft_listings']
     
-    nfts = list(nfts_col.find({"user_id": uid}, {'_id': 0}).limit(50))
+    from tools.nft_deposits import inventory_query
+    fields = {"_id": 0, "asset_id": 1, "collection": 1, "schema_name": 1, "name": 1,
+              "image": 1, "img": 1, "template_id": 1, "estimated_value": 1, "status": 1,
+              "data.data.img": 1, "data.data.image": 1, "data.schema.schema_name": 1}
+    nfts = list(nfts_col.find(inventory_query(uid), fields).sort("deposited_at", -1))
     collections = list(db['nft_collections'].find({"owner": uid}, {'_id': 0}).limit(20))
     marketplace = list(marketplace_col.find({"status": "active"}, {'_id': 0}).sort("created_at", -1).limit(50))
     
     for nft in nfts:
+        raw = nft.pop("data", None) or {}
+        metadata = raw.get("data") or {}
+        image = nft.pop("image", None) or nft.get("img") or metadata.get("img") or metadata.get("image")
+        if isinstance(image, str) and image:
+            nft["img"] = image if image.startswith("https://") else "https://ipfs.io/ipfs/" + image.removeprefix("ipfs://")
+        nft["collection_name"] = nft.get("collection")
+        nft["schema_name"] = nft.get("schema_name") or (raw.get("schema") or {}).get("schema_name")
         nft['estimated_value'] = nft.get('estimated_value', 0)
-    
+
     return jsonify({
         "nfts": clean_mongo(nfts),
         "collections": clean_mongo(collections),
@@ -3999,16 +3791,8 @@ def admin_webhooks_test():
         return jsonify({"error": str(e)}), 500
 
 
-@app.route('/api/admin/reload_cogs', methods=['POST'])
-@admin_required
-def admin_reload_cogs():
-    return jsonify({"status": "queued", "message": "Use bot reload command in Discord"})
 
 
-@app.route('/api/admin/sync_commands', methods=['POST'])
-@admin_required
-def admin_sync_commands():
-    return jsonify({"status": "queued", "message": "Use /sync command in Discord"})
 
 
 @app.route('/api/admin/update_prices', methods=['POST'])
@@ -4032,26 +3816,6 @@ def admin_backup_db():
     return jsonify({"status": "queued", "message": "Backup triggered"})
 
 
-@app.route('/api/admin/health_check', methods=['POST'])
-@admin_required
-def admin_health_check():
-    checks = {}
-    try:
-        requests.get("https://api.coingecko.com/api/v3/ping", timeout=5)
-        checks["coingecko"] = "ok"
-    except: checks["coingecko"] = "fail"
-    
-    try:
-        requests.get("https://wax.alcor.exchange/api/v2/tokens/wax-eosio.token", timeout=5)
-        checks["alcor"] = "ok"
-    except: checks["alcor"] = "fail"
-    
-    try:
-        mongo_client.admin.command('ping')
-        checks["mongodb"] = "ok"
-    except: checks["mongodb"] = "fail"
-    
-    return jsonify({"checks": checks})
 
 
 @app.route('/api/admin/broadcast', methods=['POST'])
@@ -4094,7 +3858,7 @@ def _grant_vote_reward(user_id):
     wallet = db['wallets'].find_one({'user_id': user_id}, {'vote_block': 1})
     last = (wallet or {}).get('vote_block', 0) or 0
 
-    if now - last < VOTE_COOLDOWN:
+    if now - last < VOTE_COOLDOWN and not is_cooldown_exempt(user_id):
         return {"granted": False, "reason": "cooldown"}
 
     tokens_col = db['tokens']
@@ -4173,11 +3937,6 @@ def _notify_topgg_vote(user_id, result, vtype):
                 "value": f"**{result['amount']:.{result['precision']}f} {result['symbol']}**",
                 "inline": True,
             })
-            fields.append({
-                "name": "Explorer",
-                "value": f"[View TX](https://bot.dtempest.site/explore/tx/{result['tx_hash']})",
-                "inline": False,
-            })
         elif result and result.get('reason') == 'cooldown':
             fields.append({"name": "Status", "value": "⌛ En cooldown (12h) — sin recompensa", "inline": True})
         else:
@@ -4233,6 +3992,177 @@ def spa_catchall(path):
     return send_from_directory(app.static_folder, 'index.html')
 
 
+# -------------------------------------------------
+# Public Ecosystem Status Page
+# -------------------------------------------------
+STATUS_OK = "operational"
+STATUS_DEGRADED = "degraded"
+STATUS_DOWN = "down"
+
+# How long a bot can go quiet before it's considered down. Discord's own
+# heartbeat is written every 5 minutes (see app.py's update_bot_stats), so it
+# gets a longer grace period than the poll-loop bots.
+HEARTBEAT_STALE_AFTER = {"discord": 600, "telegram": 180, "twitch": 180, "reddit": 180}
+
+STATUS_BOTS = [
+    {"id": "discord", "name": "Discord Bot"},
+    {"id": "telegram", "name": "Telegram Bot"},
+    {"id": "twitch", "name": "Twitch Bot"},
+    {"id": "reddit", "name": "Reddit Bot"},
+]
+
+# Public, unauthenticated endpoints only — no wallet addresses, balances or
+# keys are touched here, just "is the network reachable right now".
+STATUS_NETWORKS = [
+    {"id": "wax", "name": "WAX", "method": "POST", "url": "https://wax.greymass.com/v1/chain/get_info"},
+    {"id": "polygon", "name": "Polygon", "method": "POST", "url": os.getenv("POLYGON_RPC_URL", "https://polygon-rpc.com"),
+     "json": {"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}},
+    {"id": "base", "name": "Base", "method": "POST", "url": os.getenv("BASE_RPC_URL", "https://mainnet.base.org"),
+     "json": {"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}},
+    {"id": "bsc", "name": "BNB Chain", "method": "POST", "url": os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org/"),
+     "json": {"jsonrpc": "2.0", "id": 1, "method": "eth_blockNumber", "params": []}},
+    {"id": "solana", "name": "Solana", "method": "POST", "url": "https://api.mainnet-beta.solana.com",
+     "json": {"jsonrpc": "2.0", "id": 1, "method": "getHealth"}},
+    {"id": "xrp", "name": "XRP Ledger", "method": "POST", "url": "https://s1.ripple.com:51234/",
+     "json": {"method": "server_info", "params": [{}]}},
+    {"id": "stellar", "name": "Stellar", "method": "GET", "url": "https://horizon.stellar.org"},
+    {"id": "litecoin", "name": "Litecoin", "method": "GET", "url": "https://litecoinspace.org/api/v1/fees/recommended"},
+]
+
+STATUS_APIS = [
+    {"id": "prices", "name": "Price Data Feed", "method": "GET", "url": "https://api.coingecko.com/api/v3/ping"},
+    {"id": "swap", "name": "Swap Engine (Alcor)", "method": "GET", "url": "https://wax.alcor.exchange/api/v2/swap/pools?limit=1"},
+    {"id": "voting", "name": "Voting (Top.gg)", "method": "GET", "url": "https://top.gg"},
+]
+
+_status_cache = {"overall": STATUS_OK, "updated_at": None, "bots": [], "networks": [], "apis": [], "incidents": []}
+_status_lock = threading.Lock()
+_status_prev_states = {}
+
+
+def _status_check_heartbeat(service_id, name):
+    doc = db['service_heartbeats'].find_one({"_id": service_id})
+    stale_after = HEARTBEAT_STALE_AFTER.get(service_id, 300)
+    if not doc or not doc.get("updated_at"):
+        return {"id": service_id, "name": name, "status": STATUS_DOWN, "detail": "No signal yet"}
+    try:
+        last = datetime.fromisoformat(doc["updated_at"])
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - last).total_seconds()
+    except Exception:
+        return {"id": service_id, "name": name, "status": STATUS_DOWN, "detail": "Invalid signal"}
+    if age > stale_after:
+        return {"id": service_id, "name": name, "status": STATUS_DOWN, "detail": f"No signal for {int(age // 60)}m"}
+    return {"id": service_id, "name": name, "status": STATUS_OK, "detail": doc.get("detail") or "Online"}
+
+
+def _status_check_http(item):
+    started = time.time()
+    try:
+        if item.get("method") == "POST":
+            r = requests.post(item["url"], json=item.get("json") or {}, timeout=8)
+        else:
+            r = requests.get(item["url"], timeout=8)
+        latency_ms = int((time.time() - started) * 1000)
+        if r.status_code >= 500:
+            return {"id": item["id"], "name": item["name"], "status": STATUS_DOWN, "detail": f"HTTP {r.status_code}"}
+        status = STATUS_OK if r.status_code < 400 else STATUS_DEGRADED
+        return {"id": item["id"], "name": item["name"], "status": status, "detail": f"{latency_ms}ms"}
+    except Exception:
+        return {"id": item["id"], "name": item["name"], "status": STATUS_DOWN, "detail": "Unreachable"}
+
+
+def _status_overall(components):
+    if not components:
+        return STATUS_OK
+    statuses = {c["status"] for c in components}
+    if statuses == {STATUS_OK}:
+        return STATUS_OK
+    if statuses == {STATUS_DOWN}:
+        return STATUS_DOWN
+    return STATUS_DEGRADED
+
+
+def _status_record_transitions(components):
+    """Auto-logs an incident whenever a component flips away from — or back
+    to — operational, so the page has real incident history without needing
+    an admin to type anything up by hand."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    incidents_col = db['status_incidents']
+    for c in components:
+        cid = c["id"]
+        prev = _status_prev_states.get(cid, STATUS_OK)
+        curr = c["status"]
+        if prev == curr:
+            continue
+        if curr != STATUS_OK:
+            existing = incidents_col.find_one({"component_id": cid, "resolved_at": None})
+            if not existing:
+                incidents_col.insert_one({
+                    "component_id": cid,
+                    "component": c["name"],
+                    "category": c.get("category", ""),
+                    "status": curr,
+                    "started_at": now_iso,
+                    "resolved_at": None,
+                })
+        else:
+            incidents_col.update_many({"component_id": cid, "resolved_at": None}, {"$set": {"resolved_at": now_iso}})
+        _status_prev_states[cid] = curr
+
+
+def compute_status_snapshot():
+    bots = [_status_check_heartbeat(b["id"], b["name"]) for b in STATUS_BOTS]
+    for b in bots:
+        b["category"] = "bot"
+
+    http_items = STATUS_NETWORKS + STATUS_APIS
+    with ThreadPoolExecutor(max_workers=max(len(http_items), 1)) as pool:
+        http_results = list(pool.map(_status_check_http, http_items))
+
+    networks = http_results[:len(STATUS_NETWORKS)]
+    apis = http_results[len(STATUS_NETWORKS):]
+    for n in networks:
+        n["category"] = "network"
+    for a in apis:
+        a["category"] = "api"
+
+    all_components = bots + networks + apis
+    _status_record_transitions(all_components)
+
+    incidents = list(db['status_incidents'].find({}, {"_id": 0}).sort("started_at", -1).limit(20))
+
+    return {
+        "overall": _status_overall(all_components),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "bots": bots,
+        "networks": networks,
+        "apis": apis,
+        "incidents": incidents,
+    }
+
+
+def background_status_updates():
+    """Background thread that periodically re-checks every component and
+    keeps `_status_cache` warm so `/api/status` never blocks a request on
+    live network calls."""
+    while not price_update_stop.is_set():
+        try:
+            snapshot = compute_status_snapshot()
+            with _status_lock:
+                _status_cache.update(snapshot)
+        except Exception as e:
+            app.logger.error(f"Status check error: {e}")
+        price_update_stop.wait(90)
+
+
+@app.route('/api/status')
+def api_status():
+    with _status_lock:
+        return jsonify(_status_cache)
+
+
 price_update_thread = None
 price_update_stop = threading.Event()
 
@@ -4248,117 +4178,14 @@ def background_price_updates():
         price_update_stop.wait(30)
 
 
-realtime_thread = None
-realtime_stop = threading.Event()
-_socket_clients = 0
-_socket_clients_lock = threading.Lock()
-_realtime_last_block = None
-_realtime_seen_tx = set()
-_realtime_last_ts = None
-_realtime_initialized = False
-_realtime_indexes_created = False
-
-
-def _realtime_ensure_indexes():
-    """Crea los indices necesarios para el poller (una sola vez)."""
-    global _realtime_indexes_created
-    if _realtime_indexes_created:
-        return
-    for coll, index in (
-        ("transactions", [("timestamp_epoch", -1)]),
-        ("mining", [("block_number", 1)]),
-    ):
-        try:
-            db[coll].create_index(index)
-        except Exception as e:
-            app.logger.warning(f"Realtime index creation failed on {coll}: {e}")
-    _realtime_indexes_created = True
-
-
-def _realtime_client_count():
-    with _socket_clients_lock:
-        return _socket_clients
-
-
-def realtime_event_poller():
-    """Poll MongoDB for new blocks/transactions and emit them via SocketIO."""
-    global _realtime_last_block, _realtime_seen_tx, _realtime_last_ts, _realtime_initialized
-    while not realtime_stop.is_set():
-        try:
-            if _realtime_client_count() == 0:
-                _realtime_initialized = False
-                _realtime_last_ts = None
-                realtime_stop.wait(5)
-                continue
-
-            _realtime_ensure_indexes()
-
-            last_block_doc = db['mining'].find_one({"_id": "last_block"}, {"block_number": 1})
-            current_block = (last_block_doc or {}).get("block_number")
-            if isinstance(current_block, (int, float)):
-                current_block = int(current_block)
-            else:
-                current_block = 0
-
-            if _realtime_last_block is None:
-                _realtime_last_block = current_block
-
-            if not _realtime_initialized:
-                recent = list(db['transactions'].find(
-                    {"timestamp_epoch": {"$exists": True}},
-                    {"_id": 0, "tx_hash": 1, "timestamp_epoch": 1}
-                ).sort("timestamp_epoch", -1).limit(15))
-                _realtime_seen_tx = {t["tx_hash"] for t in recent if t.get("tx_hash")}
-                _realtime_last_ts = max((t.get("timestamp_epoch") or 0) for t in recent) if recent else None
-                _realtime_initialized = True
-            else:
-                if current_block > _realtime_last_block:
-                    new_blocks = list(db['mining'].find(
-                        {"block_number": {"$gt": _realtime_last_block}, "_id": {"$regex": "^block:"}},
-                        {"_id": 0, "block_number": 1, "hash": 1, "miner": 1, "reward": 1,
-                         "timestamp": 1, "tx_count": 1, "timestamp_epoch": 1}
-                    ).sort("block_number", 1).limit(50))
-                    _realtime_last_block = current_block
-                    for b in new_blocks:
-                        socketio.emit('realtime_event', {"kind": "block", "data": b})
-
-                if _realtime_last_ts is not None:
-                    new_txs = list(db['transactions'].find(
-                        {"timestamp_epoch": {"$gt": _realtime_last_ts}},
-                        {"_id": 0, "tx_hash": 1, "type": 1, "amount": 1, "token": 1, "timestamp": 1,
-                         "timestamp_epoch": 1, "block_number": 1, "from": 1, "precision": 1}
-                    ).sort("timestamp_epoch", 1).limit(50))
-                    for tx in new_txs:
-                        h = tx.get("tx_hash")
-                        ts = tx.get("timestamp_epoch")
-                        if ts is not None and ts > (_realtime_last_ts or 0):
-                            _realtime_last_ts = ts
-                        if h:
-                            if h in _realtime_seen_tx:
-                                continue
-                            _realtime_seen_tx.add(h)
-                            socketio.emit('realtime_event', {"kind": "tx", "data": tx})
-                    if len(_realtime_seen_tx) > 300:
-                        _realtime_seen_tx = set(list(_realtime_seen_tx)[-150:])
-        except Exception as e:
-            app.logger.error(f"Realtime poll error: {e}")
-        realtime_stop.wait(3)
-
-
 @socketio.on('connect')
 def handle_connect():
-    global _socket_clients
-    with _socket_clients_lock:
-        _socket_clients += 1
     app.logger.info(f"Client connected: {request.sid}")
     emit('connected', {'status': 'ok'})
 
 
 @socketio.on('disconnect')
 def handle_disconnect():
-    global _socket_clients
-    with _socket_clients_lock:
-        _socket_clients = max(0, _socket_clients - 1)
     app.logger.info(f"Client disconnected: {request.sid}")
 
 
@@ -4367,11 +4194,55 @@ def handle_subscribe_prices(data):
     app.logger.info(f"Client {request.sid} subscribed to price updates")
 
 
+def _server_control_metadata(user_id, guild_id):
+    guild = next((item for item in _get_user_guilds_with_bot(user_id) if item["id"] == guild_id), {})
+    if not guild:
+        raise PermissionError("Server access changed")
+    permissions = int(guild.get("permissions", 0) or 0)
+    admin = bool(guild.get("owner") or permissions & 8)
+    response = requests.get(f"https://discord.com/api/v10/guilds/{guild_id}/channels",
+                            headers={"Authorization": f"Bot {EMBED_BOT_TOKEN}"}, timeout=10)
+    response.raise_for_status()
+    channels = response.json()
+    return {
+        "channels": [{"id": item["id"], "name": item["name"]} for item in channels if item.get("type") == 0],
+        "categories": [{"id": item["id"], "name": item["name"]} for item in channels if item.get("type") == 4],
+        "roles": _get_guild_roles_assignable(guild_id),
+        "tokens": sorted({item["symbol"] for item in db["tokens"].find({}, {"symbol": 1}) if item.get("symbol")}),
+        "permissions": {"administrator": admin, "manage_guild": admin or bool(permissions & 32),
+                        "manage_roles": admin or bool(permissions & (1 << 28))},
+    }
+
+
+from tools.server_control_web import create_server_control_blueprint
+app.register_blueprint(create_server_control_blueprint(db, get_current_user, _require_guild_access,
+                                                     _server_control_metadata, allowed_origins=[
+    "http://localhost:5559", "http://127.0.0.1:5559", "https://bot.dtempest.site",
+    "https://bot2.dtempest.online", os.getenv("DASHBOARD_BASE_URL", "").rstrip("/"),
+]))
+from tools.social.web import create_social_blueprint
+app.register_blueprint(create_social_blueprint(db, get_all_prices))
+from tools.announcement_draft import create_announcement_blueprint
+app.register_blueprint(create_announcement_blueprint(db, get_current_user, _require_guild_access))
+from tools.cinema_web import create_cinema_blueprint
+app.register_blueprint(create_cinema_blueprint(db, get_current_user))
+
+
 if __name__ == '__main__':
+    # Bind first so a busy port never starts a second order evaluator.
+    # Flask-SocketIO's threading middleware is already installed on app.
+    server = make_server('0.0.0.0', 5001, app, threaded=True)
+    on_stop(server.shutdown)
     price_update_thread = threading.Thread(target=background_price_updates, daemon=True)
     price_update_thread.start()
-    realtime_thread = threading.Thread(target=realtime_event_poller, daemon=True)
-    realtime_thread.start()
     trade_order_thread = threading.Thread(target=trade_order_evaluator, daemon=True)
     trade_order_thread.start()
-    socketio.run(app, debug=False, port=5001, host='0.0.0.0', allow_unsafe_werkzeug=True)
+    status_thread = threading.Thread(target=background_status_updates, daemon=True)
+    status_thread.start()
+    try:
+        server.serve_forever()
+    finally:
+        trade_order_stop.set()
+        price_update_stop.set()
+        server.server_close()
+        trade_order_thread.join(timeout=30)

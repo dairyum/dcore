@@ -11,7 +11,6 @@ function fakeHash() {
 const links = [
   { to: '/', icon: 'fas fa-house', label: 'Home' },
   { to: '/commands', icon: 'fas fa-terminal', label: 'Commands' },
-  { to: '/explore', icon: 'fas fa-cubes', label: 'Explorer' },
   { to: '/support', icon: 'fas fa-life-ring', label: 'Support' },
 ]
 

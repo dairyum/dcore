@@ -99,7 +99,7 @@ class WaxDeposit(BaseDeposit):
                             # Notificar
                             token_info = {"symbol": symbol, "precision": 8}
                             extra = f"Network: **WAX**\nTX: [View on Waxblock](https://waxblock.io/transaction/{tx_id})"
-                            await self.notify_user(uid, symbol, amount, token_info, extra)
+                            await self.notify_user(uid, symbol, amount, token_info, extra, tx_id=tx_id)
                             
                             # Log
                             await self.log_deposit(uid, symbol, amount, tx_id, self.wax_account)
@@ -122,7 +122,7 @@ class WaxDeposit(BaseDeposit):
                 None,
                 lambda: self.wallets.update_one(
                     {"user_id": user_id},
-                    {"$set": {"wax_memo": memo, "wax_address": self.wax_account}},
+                    {"$set": {"wax_memo": memo}},
                     upsert=True
                 )
             )

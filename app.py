@@ -1,30 +1,49 @@
 # app.py — DCORE BOT v2.1 | POWERED BY DTEMPEST ECOSYSTEM
+if __name__ == "__main__":
+    from start_all import entry, on_stop
+    entry("discord")
+
 import discord
 from discord.ext import commands, tasks
 from discord import ButtonStyle
 from discord.ui import View, Button
-from pymongo import MongoClient
-import certifi
+from pymongo import UpdateOne
 import logging
 import json
 from datetime import datetime, timezone
 import os
 import math
 import asyncio
+import threading
+import atexit
 from dotenv import load_dotenv
+from tools.shared_database import PROJECT_ENV, open_database
 from tools.dataIO import fileIO
 from tools.ratelimit import rate_limiter
+from tools.startup_ui import send_startup_notice
+from tools.runtime_metrics import show_http_request
+from tools.token_presence import rotate_token_presence
 import importlib
 import traceback
 from web3 import Web3  # <-- AÑADIDO
 from web3.middleware import geth_poa_middleware
-load_dotenv()
+load_dotenv(PROJECT_ENV)
 
 # -------------------------------------------------
 # Logging
 # -------------------------------------------------
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.getLogger("httpx").addFilter(show_http_request)
 logger = logging.getLogger("__main__")
+
+def startup_status(stage):
+    """Keep a local, credential-free startup checkpoint for this worker."""
+    logger.info("Discord startup: %s", stage)
+    try:
+        path = PROJECT_ENV.parent / ".dcore-live" / "discord.status"
+        path.write_text(f"{os.getpid()} {stage}\n", encoding="utf-8")
+    except OSError:
+        logger.warning("Unable to save the local Discord startup checkpoint.")
 
 # -------------------------------------------------
 # Discord Setup
@@ -155,11 +174,7 @@ Version = "2.1"
 # -------------------------------------------------
 # MongoDB
 # -------------------------------------------------
-mongo_client = MongoClient(
-    os.getenv('MONGO_URI'),
-    tlsCAFile=certifi.where()
-)
-db = mongo_client['tempest']
+db = open_database()
 bot.db = db
 bot.starttime = starttime
 bot.wallets_collection = db['wallets']
@@ -180,29 +195,131 @@ bot.prefixes_collection = db['server_prefixes']
 bot.config_collection = db['bot_config']
 
 # -------------------------------------------------
-# === TRACKING HELPERS ===
+# Indexes
 # -------------------------------------------------
-async def track_command_usage(command_name, user_id=None):
-    loop = asyncio.get_event_loop()
-    inc = {"count": 1}
-    if user_id:
-        inc[f"users.{user_id}"] = 1
-    await loop.run_in_executor(None, lambda: bot.command_usage_collection.update_one(
-        {"command": command_name, "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")},
-        {"$inc": inc},
-        upsert=True
-    ))
+def ensure_mongo_indexes():
+    """Crea los indices que faltan. Sin esto casi toda consulta por user_id y
+    los loops de notificacion hacen COLLSCAN sobre toda la coleccion, que es
+    lo que dispara el consumo de Atlas."""
+    specs = [
+        ("wallets", [("user_id", 1)], {}),
+        ("wallets", [("address", 1)], {}),
+        # Cooldown de mineria por (usuario, servidor) — ver cogs/mine.py
+        ("mine_cooldowns", [("user_id", 1), ("guild_id", 1)], {"unique": True}),
+        ("mine_cooldowns", [("ready_notification_sent", 1), ("last_mined", 1)],
+         {"partialFilterExpression": {"ready_notification_sent": False}}),
+        ("wallets", [("vote_notification_sent", 1), ("vote_block", 1)],
+         {"partialFilterExpression": {"vote_notification_sent": False}}),
+        ("mining", [("user_id", 1)], {}),
+        ("transactions", [("user_id", 1)], {}),
+        ("transactions", [("user_id", 1), ("timestamp", -1)], {}),
+        ("wallet_operation_receipts", [("user_id", 1), ("status", 1), ("created", -1)], {}),
+        # Se actualizan en CADA comando / cada deposito-retiro (track_* helpers):
+        ("command_usage", [("date", 1), ("command", 1)], {}),
+        ("token_flow", [("date", 1), ("symbol", 1)], {}),
+        # NFT: se consulta mucho por asset_id / user_id / status
+        ("user_nfts", [("asset_id", 1)], {}),
+        ("user_nfts", [("user_id", 1)], {}),
+        ("user_nfts", [("status", 1)], {}),
+        ("tiprain_requests", [("status", 1)], {}),
+    ]
+    for coll, keys, opts in specs:
+        try:
+            db[coll].create_index(keys, **opts)
+        except Exception as e:
+            logger.error(f"Index creation failed for {coll} {keys}: {e}")
+    logger.info("Mongo indexes ensured")
 
-async def track_token_flow(symbol, amount, direction): # direction: "in" or "out"
-    loop = asyncio.get_event_loop()
-    await loop.run_in_executor(None, lambda: bot.token_flow_collection.update_one(
-        {"symbol": symbol, "date": datetime.now(timezone.utc).strftime("%Y-%m-%d")},
-        {"$inc": {f"total_{direction}": amount}},
-        upsert=True
-    ))
+ensure_mongo_indexes()
+
+# -------------------------------------------------
+# === TRACKING HELPERS (buffered in memory) ===
+# -------------------------------------------------
+# track_* se llama en CADA comando / cada deposito-retiro. Antes era una
+# escritura a Mongo por llamada; ahora se acumula en memoria y se vuelca con
+# bulk_write cada 60s. Reduce muchisimo las requests a Atlas.
+_cmd_usage_buffer = {}   # (date, command) -> {"count": n, "users": {uid: n}}
+_token_flow_buffer = {}  # (date, symbol)  -> {"total_in": x, "total_out": y}
+_buffer_lock = threading.Lock()
+_flush_stop = threading.Event()
+
+
+def _today_utc():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+async def track_command_usage(command_name, user_id=None):
+    with _buffer_lock:
+        entry = _cmd_usage_buffer.setdefault(
+            (_today_utc(), command_name), {"count": 0, "users": {}}
+        )
+        entry["count"] += 1
+        if user_id:
+            uid = str(user_id)
+            entry["users"][uid] = entry["users"].get(uid, 0) + 1
+
+
+async def track_token_flow(symbol, amount, direction):  # direction: "in" or "out"
+    with _buffer_lock:
+        entry = _token_flow_buffer.setdefault(
+            (_today_utc(), symbol), {"total_in": 0.0, "total_out": 0.0}
+        )
+        key = f"total_{direction}"
+        entry[key] = entry.get(key, 0.0) + amount
+
+
+def flush_usage_buffers():
+    """Vuelca los buffers a Mongo con bulk_write (upsert + $inc)."""
+    with _buffer_lock:
+        cmd_items = list(_cmd_usage_buffer.items())
+        _cmd_usage_buffer.clear()
+        flow_items = list(_token_flow_buffer.items())
+        _token_flow_buffer.clear()
+
+    try:
+        if cmd_items:
+            ops = []
+            for (date, command), data in cmd_items:
+                inc = {"count": data["count"]}
+                for uid, n in data["users"].items():
+                    inc[f"users.{uid}"] = n
+                ops.append(UpdateOne({"command": command, "date": date}, {"$inc": inc}, upsert=True))
+            bot.command_usage_collection.bulk_write(ops, ordered=False)
+        if flow_items:
+            ops = []
+            for (date, symbol), data in flow_items:
+                inc = {k: v for k, v in data.items() if v}
+                if inc:
+                    ops.append(UpdateOne({"symbol": symbol, "date": date}, {"$inc": inc}, upsert=True))
+            if ops:
+                bot.token_flow_collection.bulk_write(ops, ordered=False)
+    except Exception as e:
+        logger.error(f"Usage buffer flush failed: {e}")
+        # No perder datos: devolver lo acumulado al buffer para el proximo intento.
+        with _buffer_lock:
+            for (date, command), data in cmd_items:
+                entry = _cmd_usage_buffer.setdefault((date, command), {"count": 0, "users": {}})
+                entry["count"] += data["count"]
+                for uid, n in data["users"].items():
+                    entry["users"][uid] = entry["users"].get(uid, 0) + n
+            for (date, symbol), data in flow_items:
+                entry = _token_flow_buffer.setdefault((date, symbol), {"total_in": 0.0, "total_out": 0.0})
+                for k, v in data.items():
+                    entry[k] = entry.get(k, 0.0) + v
+
+
+def _usage_flush_loop():
+    while not _flush_stop.is_set():
+        _flush_stop.wait(60)
+        flush_usage_buffers()
+
 
 bot.track_command_usage = track_command_usage
 bot.track_token_flow = track_token_flow
+bot.flush_usage_buffers = flush_usage_buffers
+
+atexit.register(flush_usage_buffers)
+threading.Thread(target=_usage_flush_loop, daemon=True, name="usage-flush").start()
 
 # -------------------------------------------------
 # === GESTIÓN DE TOKENS (DB + CACHÉ) ===
@@ -307,6 +424,9 @@ bot.log_transaction_event = log_transaction_event
 # HOT RELOAD COGS (RECARGA SIN APAGAR EL BOT)
 # -------------------------------------------------
 async def reload_all_cogs():
+    from tools.retired_commands import unload_retired_commands
+    await unload_retired_commands(bot)
+    bot._extension_load_failures = []
     for filename in os.listdir('./cogs'):
         if filename.endswith('.py') and not filename.startswith('_'):
             cog_name = f"cogs.{filename[:-3]}"
@@ -318,24 +438,9 @@ async def reload_all_cogs():
                     await bot.load_extension(cog_name)
                     logger.info(f"Loaded: {cog_name}")
             except Exception as e:
+                bot._extension_load_failures.append(cog_name)
                 logger.error(f"Failed to reload {cog_name}: {e}")
                 traceback.print_exc()
-
-# Comando secreto solo para ti
-@bot.command(name="reload", hidden=True)
-@commands.is_owner()
-async def reload_cogs(ctx):
-    await ctx.message.delete()
-    msg = await ctx.send("Recargando todos los cogs...")
-    await bot.wait_until_ready()
-    await reload_all_cogs()
-    await msg.edit(content="Todos los cogs recargados! Sync slash commands...")
-    try:
-        await bot.tree.sync()
-        await msg.edit(content="✅ Cogs recargados y slash commands sincronizados!")
-    except Exception as e:
-        await msg.edit(content=f"⚠️ Cogs recargados pero sync falló: {e}")
-        logger.error(f"Tree sync failed: {e}")
 
 # -------------------------------------------------
 # Global Error Handler
@@ -376,11 +481,15 @@ async def on_command_error(ctx, error):
 # -------------------------------------------------
 # Status Rotation
 # -------------------------------------------------
-@tasks.loop(minutes=5)
+@tasks.loop(minutes=10)
 async def rotate_status():
+    await rotate_token_presence(bot)
+
+
+@tasks.loop(minutes=5)
+async def update_bot_stats():
     raw_latency = bot.latency * 1000
     latency = int(raw_latency) if raw_latency != float('inf') and not math.isnan(raw_latency) else 0
-    await bot.change_presence(activity=discord.Game(name=f"{DefaultPrefix}help | Latency: {latency}ms"))
     
     config = getattr(bot, 'guild_config', GUILD_CONFIG_DEFAULTS)
     whitelisted = set(config.get("whitelisted", []))
@@ -392,6 +501,7 @@ async def rotate_status():
         total_users = sum(g.member_count for g in valid_guilds)
         total_channels = sum(len(g.channels) for g in valid_guilds)
         
+        now_iso = datetime.now(timezone.utc).isoformat()
         bot.db['bot_stats'].update_one(
             {"_id": "stats"},
             {"$set": {
@@ -399,8 +509,13 @@ async def rotate_status():
                 "users": total_users,
                 "channels": total_channels,
                 "latency": latency,
-                "updated_at": datetime.now(timezone.utc).isoformat()
+                "updated_at": now_iso
             }},
+            upsert=True
+        )
+        bot.db['service_heartbeats'].update_one(
+            {"_id": "discord"},
+            {"$set": {"updated_at": now_iso, "detail": f"{len(valid_guilds)} servers, {latency}ms"}},
             upsert=True
         )
     except Exception as e:
@@ -408,6 +523,11 @@ async def rotate_status():
 
 @rotate_status.before_loop
 async def before_rotate_status():
+    await bot.wait_until_ready()
+
+
+@update_bot_stats.before_loop
+async def before_update_bot_stats():
     await bot.wait_until_ready()
 
 # -------------------------------------------------
@@ -430,12 +550,15 @@ async def load_guild_config():
 
 @bot.event
 async def on_ready():
+    startup_status("ready")
     logger.info(f"Bot online: {bot.user} ({bot.user.id})")
 
     await load_guild_config()
 
     if not rotate_status.is_running():
         rotate_status.start()
+    if not update_bot_stats.is_running():
+        update_bot_stats.start()
 
     config = getattr(bot, 'guild_config', GUILD_CONFIG_DEFAULTS)
     whitelisted = set(config.get("whitelisted", []))
@@ -447,28 +570,14 @@ async def on_ready():
     # Calculate total commands (Prefix + Slash)
     total_text_commands = len(bot.commands)
     total_slash_commands = len(bot.tree.get_commands())
-    total_commands = total_text_commands + total_slash_commands
 
     channel = bot.get_channel(LOG_CHANNEL_ID)
     if channel:
-        avatar_url = bot.user.avatar.url if bot.user.avatar else bot.user.default_avatar.url
-        embed = discord.Embed(
-            title="🟢 DCORE Protocol Online",
-            description=(
-                f"`v{Version}` · **{round(bot.latency * 1000)}ms** · **{len(valid_guilds)}** servers · **{total_users:,}** users\n"
-                f"**{total_commands}** commands · **{len(bot.tokens)}** tokens · **{len(bot.networks)}** networks"
-            ),
-            color=0x00F0FF,  # matches the dashboard's cyan brand accent
-            timestamp=datetime.now(timezone.utc)
-        )
-        embed.set_thumbnail(url=avatar_url)
-        embed.set_footer(text=f"DCORE Protocol v{Version} · Started {starttime.strftime('%H:%M:%S UTC')}", icon_url=avatar_url)
+        await send_startup_notice(channel, bot, version=Version, started_at=starttime,
+            servers=len(valid_guilds), users=total_users,
+            text_commands=total_text_commands, slash_commands=total_slash_commands)
 
-        await channel.send(embed=embed)
-
-    # NOTE: No auto-sync on startup to avoid hitting Discord's 200/day limit.
-    # Use /sync scope:global or /sync scope:clean manually when needed.
-    logger.info("Bot ready. Use /sync to update commands if needed.")
+    logger.info("Bot ready. Command registration is handled automatically.")
 
     # Leave unwanted guilds on startup
     for guild in bot.guilds[:]:
@@ -493,12 +602,22 @@ async def load_extensions():
 async def main():
     token = os.getenv("DISCORD_BOT_TOKEN")
     if not token:
+        startup_status("missing_token")
         logger.critical("DISCORD_BOT_TOKEN no encontrado en las variables de entorno!")
         raise EnvironmentError("Se requiere el token del bot")
 
     async with bot:  # Esta es la forma moderna y segura
-        await load_extensions()   # Cargamos los cogs antes de conectar
-        await bot.start(token)    # Inicia el bot
+        loop = asyncio.get_running_loop()
+        on_stop(lambda: asyncio.run_coroutine_threadsafe(bot.close(), loop))
+        startup_status("loading_extensions")
+        await load_extensions()
+        if not bot.is_closed():
+            startup_status("connecting")
+            try:
+                await bot.start(token)
+            except discord.LoginFailure:
+                startup_status("login_failed")
+                raise
 
 if __name__ == "__main__":
     asyncio.run(main())

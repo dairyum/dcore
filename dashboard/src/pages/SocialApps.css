@@ -1,0 +1,56 @@
+html.obs-source, body.obs-source, body.obs-source #root { background: transparent !important; background-image: none !important; margin: 0; overflow: hidden; }
+body.obs-source::before, body.obs-source::after { display: none !important; }
+.obs-shell { min-height: 100vh; color: #f5f8ff; font-family: 'Segoe UI', sans-serif; }
+.obs-alert { position: fixed; inset: auto 24px 28px; margin: 0 auto; width: min(880px, calc(100vw - 48px)); box-sizing: border-box; border: 2px solid #aa7bff; border-radius: 28px; padding: 30px 56px 30px 180px; background: linear-gradient(120deg,#101a36 0%,#20143f 75%,#30215c); color: #f5f8ff; box-shadow: 0 0 35px #9157ff55, inset 0 0 25px #34edff12; animation: obs-arrive .6s both; overflow: hidden; display: block; }
+.obs-alert[popover]:not(:popover-open) { display: none; }
+@supports not selector(:popover-open) { .obs-alert[popover] { display: block; } }
+.obs-alert::backdrop { background: transparent; }
+.obs-mascot { position: absolute; width: 130px; height: 150px; object-fit: contain; left: 28px; top: 28px; filter: drop-shadow(0 0 14px #18d7ff66); }
+.obs-kicker { color: #b6cdff; font-size: 18px; }
+.obs-copy h1 { margin: 6px 0; font-size: clamp(30px,6vw,56px); line-height: 1.12; overflow-wrap: anywhere; color: #7df3ff; }
+.obs-copy h1 span { color: #ffdb85; }
+.obs-copy p { font-size: 25px; margin: 8px 0; overflow-wrap: anywhere; }
+.obs-copy small { color: #ab9bcb; }
+.obs-close { position: absolute; right: 15px; top: 12px; background: transparent; border: 0; color: #c4b9de; font-size: 28px; cursor: pointer; }
+.obs-close:focus-visible { outline: 3px solid #7df3ff; }
+.obs-timer { position: absolute; bottom: 0; left: 0; height: 5px; width: 100%; background: #67f0ff; transform-origin: left; animation: obs-countdown 7.5s linear both; }
+.obs-error { font-size: 16px; color: #fff; background: #1b1b28; padding: 12px; max-width: 500px; }
+@keyframes obs-arrive { from { opacity: 0; transform: translateY(55px) scale(.96); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes obs-countdown { to { transform: scaleX(0); } }
+.tg-wallet { max-width: 560px; min-height: 100dvh; margin: auto; padding: 22px 18px 35px; box-sizing: border-box; background: #0b1020; color: #eef2ff; font-family: 'Segoe UI', sans-serif; }
+.tg-top { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+.tg-top img { width: 44px; height: 48px; object-fit: contain; }
+.tg-top strong { font-size: 18px; }
+.tg-top small { display: block; color: #95a5ca; margin-top: 3px; }
+.tg-top button { margin-left: auto; }
+.tg-wallet button { min-height: 44px; padding: 8px 16px; border-radius: 12px; border: 1px solid #596288; background: #253153; color: #f1f5ff; cursor: pointer; }
+.tg-wallet button:focus-visible { outline: 3px solid #65eafa; outline-offset: 3px; }
+.tg-wallet button:disabled { opacity: .6; cursor: wait; }
+.tg-hero { position: relative; padding: 27px 22px 30px; border: 1px solid #6b4fa5; border-radius: 24px; background: linear-gradient(115deg,#252447,#231b40); overflow: hidden; }
+.tg-hero p { margin: 0 70px 12px 0; color: #c5d3f4; }
+.tg-hero h1 { margin: 0; font-size: clamp(32px,9vw,48px); position: relative; z-index: 1; overflow-wrap: anywhere; }
+.tg-hero span { display: block; margin-top: 7px; color: #b7b9d7; font-size: 13px; }
+.tg-hero img { position: absolute; width: 100px; right: 10px; top: 10px; opacity: .3; }
+.tg-level { padding: 22px 0; }
+.tg-level>div:first-child { display: flex; justify-content: space-between; gap: 12px; }
+.tg-level span { color: #a8badb; font-size: 13px; }
+.tg-wallet progress { width: 100%; height: 9px; accent-color: #62e9ed; display: block; margin: 13px 0 20px; }
+.tg-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tg-stats p { margin: 0; padding: 17px; border: 1px solid #2e3c5a; border-radius: 15px; color: #a4b5d7; font-size: 13px; }
+.tg-stats strong { display: block; color: #fff; font-size: 26px; margin-bottom: 4px; }
+.tg-wallet h2 { font-size: 19px; margin: 9px 0 14px; }
+.tg-wallet h2 span { font-size: 13px; color: #a5b7d3; }
+.tg-wallet ul { padding: 0; margin: 0; list-style: none; }
+.tg-wallet li { display: flex; gap: 12px; align-items: center; padding: 15px 0; border-bottom: 1px solid #23314a; }
+.tg-wallet li small { display: block; font-size: 12px; color: #a4b3d1; margin-top: 4px; }
+.tg-coin { width: 42px; height: 42px; flex: 0 0 42px; display: grid; place-items: center; font-weight: bold; border-radius: 13px; background: #302554; color: #c4b1ff; }
+.tg-amount { margin-left: auto; text-align: right; overflow-wrap: anywhere; }
+.tg-history { padding-top: 27px; }
+.tg-history li>span { margin-left: auto; text-align: right; }
+.tg-history li strong { text-transform: capitalize; }
+.tg-wallet footer, .tg-assets>p, .tg-history>p, .tg-loading { font-size: 13px; color: #a5b5d4; line-height: 1.65; }
+.tg-wallet footer { margin-top: 30px; }
+.tg-notice { border: 1px solid #80619d; border-radius: 18px; padding: 20px; background: #281e39; }
+.tg-notice h1 { font-size: 22px; }
+@media (max-width: 550px) { .obs-alert { padding: 22px 38px 22px 90px; inset-inline: 12px; width: calc(100vw - 24px); } .obs-mascot { width: 65px; height: 85px; left: 12px; top: 25px; } .obs-kicker { font-size: 13px; } .obs-copy p { font-size: 19px; } }
+@media (prefers-reduced-motion: reduce) { .obs-alert, .obs-timer { animation: none; } }

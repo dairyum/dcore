@@ -15,6 +15,7 @@
 # survive a bot restart.
 import asyncio
 import logging
+import math
 import random
 import string
 from collections import defaultdict
@@ -97,7 +98,7 @@ class RainSchedule(commands.Cog):
     # ------------------------------------------------------------------
     # Scheduler loop
     # ------------------------------------------------------------------
-    @tasks.loop(seconds=30)
+    @tasks.loop(seconds=60)
     async def tick(self):
         if not self.bot.is_ready():
             return
@@ -110,6 +111,7 @@ class RainSchedule(commands.Cog):
             lambda: list(self.schedules.find({
                 "active": True,
                 "current_window_end": None,
+                "paused": {"$ne": True},
                 "next_run": {"$lte": now.isoformat()},
             })),
         )
@@ -186,15 +188,28 @@ class RainSchedule(commands.Cog):
         channel = self.bot.get_channel(int(sched["channel_id"]))
         window_end = datetime.now(timezone.utc) + timedelta(minutes=sched["window_minutes"])
 
+        wallet = await asyncio.to_thread(self.wallets.find_one, {"user_id": "bot"})
+        budget = (wallet or {}).get(sched["token_symbol"], 0)
+        if budget < sched["amount_per_event"]:
+            retry_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+            await asyncio.to_thread(self.schedules.update_one,
+                {"_id": sid, "active": True, "paused": {"$ne": True}, "current_window_end": None},
+                {"$set": {"next_run": retry_at.isoformat(), "budget_warning": True}})
+            if channel and not sched.get("budget_warning"):
+                try:
+                    await channel.send(f"⚠️ Rain `{sid}` is waiting for vault funding: "
+                                       f"{budget} / {sched['amount_per_event']} {sched['token_symbol']}. Retrying in 5 minutes.")
+                except discord.HTTPException:
+                    pass
+            return
+        claimed = await asyncio.to_thread(self.schedules.update_one,
+            {"_id": sid, "active": True, "paused": {"$ne": True}, "current_window_end": None,
+             "next_run": sched["next_run"]},
+            {"$set": {"current_window_end": window_end.isoformat(), "reminder_sent": False, "budget_warning": False}})
+        if not claimed.modified_count:
+            return
         self.activity[sid] = defaultdict(int)
         self.open_channels[sched["channel_id"]].add(sid)
-
-        await loop.run_in_executor(
-            None,
-            lambda: self.schedules.update_one(
-                {"_id": sid}, {"$set": {"current_window_end": window_end.isoformat(), "reminder_sent": False}}
-            ),
-        )
 
         if channel:
             token_info = self._get_token_info(sched["token_symbol"])
@@ -351,6 +366,9 @@ class RainSchedule(commands.Cog):
                 description=(
                     "`/rain_schedule create <channel> <token> <amount> <winners> <window_minutes> <interval_minutes>`\n"
                     "`/rain_schedule list` — view this server's schedules\n"
+                    "`rain_schedule calendar` — upcoming rounds and vault funding\n"
+                    "`rain_schedule pause <id>` · `rain_schedule resume <id>`\n"
+                    "`rain_schedule edit <id> [amount] [winners] [window] [interval]`\n"
                     "`/rain_schedule cancel <id>` — stop one"
                 ),
                 color=discord.Color.blurple(),
@@ -381,8 +399,12 @@ class RainSchedule(commands.Cog):
             await ctx.send(f"❌ Token not found. Available: {available}", ephemeral=True)
             return
 
-        if amount_per_event <= 0:
+        if not math.isfinite(amount_per_event) or amount_per_event <= 0:
             await ctx.send("❌ Amount must be positive.", ephemeral=True)
+            return
+        if (not 1 <= winners <= 10 or not MIN_WINDOW_MINUTES <= window_minutes <= MAX_WINDOW_MINUTES
+                or not MIN_INTERVAL_MINUTES <= interval_minutes <= MAX_INTERVAL_MINUTES):
+            await ctx.send("Use 1–10 winners, a 1–120 minute window and a 5–10080 minute interval.", ephemeral=True)
             return
 
         if interval_minutes < window_minutes:
@@ -468,7 +490,7 @@ class RainSchedule(commands.Cog):
 
         lines = []
         for d in docs:
-            status = "🟢 active" if d.get("active") else "⏸️ cancelled"
+            status = "⏸️ paused" if d.get("active") and d.get("paused") else ("🟢 active" if d.get("active") else "⏹️ cancelled")
             channel = self.bot.get_channel(int(d["channel_id"]))
             chan_txt = channel.mention if channel else f"#{d['channel_id']}"
             lines.append(
@@ -479,6 +501,81 @@ class RainSchedule(commands.Cog):
             )
 
         embed = discord.Embed(title="🌧️ Rain Schedules", description="\n".join(lines), color=discord.Color.blurple())
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @rain_schedule_group.command(name="pause", description="Pause future rounds; let the current round finish")
+    @commands.has_permissions(administrator=True)
+    async def pause(self, ctx, schedule_id: str):
+        result = await asyncio.to_thread(self.schedules.update_one,
+            {"_id": schedule_id, "guild_id": str(ctx.guild.id), "active": True},
+            {"$set": {"paused": True}})
+        await ctx.send("Future rounds paused. Any open round will finish normally." if result.matched_count
+                       else "No active schedule with that ID in this server.")
+
+    @rain_schedule_group.command(name="resume", description="Resume a paused schedule")
+    @commands.has_permissions(administrator=True)
+    async def resume(self, ctx, schedule_id: str):
+        result = await asyncio.to_thread(self.schedules.update_one,
+            {"_id": schedule_id, "guild_id": str(ctx.guild.id), "active": True, "paused": True},
+            {"$set": {"paused": False, "next_run": datetime.now(timezone.utc).isoformat()}})
+        await ctx.send("Schedule resumed. The next round starts when the current round is finished and the scheduler checks it."
+                       if result.modified_count else "No paused schedule with that ID in this server.")
+
+    @rain_schedule_group.command(name="edit", description="Change the prize, winners or timing between rounds")
+    @commands.has_permissions(administrator=True)
+    async def edit(self, ctx, schedule_id: str, amount: float = None, winners: int = None,
+                   window_minutes: int = None, interval_minutes: int = None):
+        query = {"_id": schedule_id, "guild_id": str(ctx.guild.id), "active": True, "current_window_end": None}
+        row = await asyncio.to_thread(self.schedules.find_one, query)
+        if not row:
+            await ctx.send("Choose an active schedule between rounds. Pause it first if needed.")
+            return
+        updates = {"amount_per_event": amount, "winners_count": winners,
+                   "window_minutes": window_minutes, "interval_minutes": interval_minutes}
+        updates = {key: value for key, value in updates.items() if value is not None}
+        if not updates:
+            await ctx.send("Specify at least one change.")
+            return
+        after = {**row, **updates}
+        if (not math.isfinite(after["amount_per_event"]) or after["amount_per_event"] <= 0
+                or not 1 <= after["winners_count"] <= 10
+                or not MIN_WINDOW_MINUTES <= after["window_minutes"] <= MAX_WINDOW_MINUTES
+                or not MIN_INTERVAL_MINUTES <= after["interval_minutes"] <= MAX_INTERVAL_MINUTES
+                or after["interval_minutes"] < after["window_minutes"]):
+            await ctx.send("Use a positive prize, 1–10 winners, a 1–120 minute window and a 5–10080 minute interval at least as long as the window.")
+            return
+        if after.get("reminder_enabled") and after.get("reminder_minutes_before", 0) >= after["window_minutes"]:
+            await ctx.send("The window must be longer than the configured reminder lead time.")
+            return
+        # Compare the editable fields as well as the round state.
+        query.update({key: row[key] for key in updates})
+        result = await asyncio.to_thread(self.schedules.update_one, query, {"$set": updates})
+        await ctx.send("Schedule updated." if result.matched_count else "The schedule changed. Open the calendar and try again.")
+
+    @rain_schedule_group.command(name="calendar", description="See upcoming rounds and the shared vault budget")
+    @commands.has_permissions(administrator=True)
+    async def calendar(self, ctx):
+        rows = await asyncio.to_thread(lambda: list(self.schedules.find(
+            {"guild_id": str(ctx.guild.id), "active": True}).sort("next_run", 1).limit(10)))
+        vault = await asyncio.to_thread(self.wallets.find_one, {"user_id": "bot"}) or {}
+        embed = discord.Embed(title="Activity rain calendar",
+                              description="Funded from the shared bot vault. Balances can change before payout.",
+                              color=discord.Color.blurple())
+        for row in rows:
+            token = row["token_symbol"]
+            balance = vault.get(token, 0)
+            when = row.get("current_window_end") or row["next_run"]
+            at = int(datetime.fromisoformat(when).timestamp())
+            label = "Current round closes" if row.get("current_window_end") else "Next round opens"
+            state = "Paused" if row.get("paused") else "Scheduled"
+            next_event = f"{label}: <t:{at}:F>" if row.get("current_window_end") or not row.get("paused") else "Next round waits for resume."
+            rounds = int(balance // row["amount_per_event"]) if row["amount_per_event"] > 0 else 0
+            embed.add_field(name=row["_id"], value=f"<#{row['channel_id']}> · {state}\n"
+                f"{next_event}\nPrize: {row['amount_per_event']} {token}\n"
+                f"Shared vault: {balance} {token} · About {rounds} rounds at this prize"
+                + ("\n⚠️ Insufficient vault funding." if rounds == 0 else ""), inline=False)
+        if not rows:
+            embed.description = "No active rain schedules in this server."
         await ctx.send(embed=embed, ephemeral=True)
 
     @rain_schedule_group.command(name="cancel", description="Cancel a rain schedule")
@@ -494,7 +591,7 @@ class RainSchedule(commands.Cog):
             return
 
         await loop.run_in_executor(
-            None, lambda: self.schedules.update_one({"_id": schedule_id}, {"$set": {"active": False}})
+            None, lambda: self.schedules.update_one({"_id": schedule_id}, {"$set": {"active": False, "cancelled": True}})
         )
         self.open_channels[doc["channel_id"]].discard(schedule_id)
         self.activity.pop(schedule_id, None)

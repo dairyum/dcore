@@ -1,0 +1,13 @@
+Generated with the built-in image generation tool for DCORE.
+
+rare-trophy.png
+Original DCORE indie game sprite, crisp 16-bit pixel art, orthographic overhead RPG, strong square pixel clusters, near-black indigo outlines, steel blue and violet palette with mint and selective gold. Only one centered object with generous transparent margins. No text, symbols resembling letters, background, floor, people, or cast shadow. A gold angular mining-block trophy, a small glowing golden voxel gem over a compact stepped navy pedestal with a cyan inlay. Slight visible top surface front-on for an overhead RPG. Square simple readable silhouette.
+
+circuit-rug.png
+Original DCORE indie game sprite, crisp 16-bit pixel art, orthographic overhead RPG, strong square pixel clusters, near-black indigo outlines, steel blue and violet palette with mint and selective gold. Only one centered object with generous transparent margins. No text, symbols resembling letters, background, floor, people, or cast shadow. A long horizontal rectangular woven rug seen directly from above, width roughly 5 times the height, navy-indigo field with a symmetrical decorative mint circuit board track and purple stitched border, no text. Clean isolated horizontal flat silhouette.
+
+ion-lamp.png
+Original DCORE indie game sprite, crisp 16-bit pixel art, orthographic overhead RPG, strong square pixel clusters, near-black indigo outlines, steel blue and violet palette with mint and selective gold. Only one centered object with generous transparent margins. No text, symbols resembling letters, background, floor, people, or cast shadow. A small articulated desk lamp, steel blue with a round weighted base, two-part graphite arm and a bright cyan illuminated shade with violet edge. Top surfaces visible and slight front face for a front-on orthographic RPG room. Lamp only.
+
+byte-figure.png
+Original DCORE indie game sprite, crisp 16-bit pixel art, orthographic overhead RPG, strong square pixel clusters, near-black indigo outlines, steel blue and violet palette with mint and selective gold. Only one centered object with generous transparent margins. No text, symbols resembling letters, background, floor, people, or cast shadow. A tiny collectible friendly robot figurine, boxy violet body, mint visor with two expressive light squares, chunky steel blue feet, one little gold antenna. Slight visible top surface for a front-on overhead RPG prop. No pedestal.

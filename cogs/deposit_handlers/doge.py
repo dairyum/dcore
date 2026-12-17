@@ -46,7 +46,7 @@ class DogeDeposit(BaseDeposit):
         if not users:
             return
 
-        log.info(f"DOGE: Checking {len(users)} address(es) for new deposits...")
+        log.debug(f"DOGE: Checking {len(users)} address(es) for new deposits...")
 
         for user_doc in users:
             addr = user_doc.get("doge_address")

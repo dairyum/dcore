@@ -1,5 +1,8 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useAuth } from '../hooks/AuthContext'
+import ServerControlCenter from '../components/ServerControlCenter'
+import { RoleMenuPreview } from '../components/DiscordPreview'
+import MemberPreview from '../components/MemberPreview'
 
 const DEFAULT_MESSAGE = "Welcome to **{server}**, {mention}! You're member #{membercount}."
 
@@ -17,6 +20,7 @@ export default function ServerSettings() {
   const [guilds, setGuilds] = useState([])
   const [guildsLoading, setGuildsLoading] = useState(true)
   const [selectedGuild, setSelectedGuild] = useState(null)
+  const activeGuild = useRef(null)
 
   const [channels, setChannels] = useState([])
   const [config, setConfig] = useState(null)
@@ -35,6 +39,18 @@ export default function ServerSettings() {
   const [newMenu, setNewMenu] = useState({ title: '', style: 'buttons', description: '' })
   const [roleDraft, setRoleDraft] = useState({}) // menuId -> {roleId, label, emoji}
   const [postDraft, setPostDraft] = useState({}) // menuId -> channelId
+  const [menuDraft, setMenuDraft] = useState({})
+
+  const saveMenuDraft = (menuId) => {
+    rmCall(`/api/server-config/rolemenus/${menuId}`, {
+      method: 'PUT', body: JSON.stringify({ guild_id: selectedGuild.id, ...menuDraft[menuId] }),
+    }).then(data => {
+      if (data.ok) {
+        setRoleMenus(menus => menus.map(menu => menu.id === menuId ? data.menu : menu))
+        setMenuDraft(drafts => { const next = { ...drafts }; delete next[menuId]; return next })
+      }
+    })
+  }
 
   useEffect(() => {
     if (!authenticated) { setGuildsLoading(false); return }
@@ -46,37 +62,48 @@ export default function ServerSettings() {
   }, [authenticated])
 
   const loadConfig = useCallback((guild) => {
+    activeGuild.current = guild.id
     setSelectedGuild(guild)
     setConfig(null)
     setResult(null)
+    setSaving(false)
+    setRmBusy(false)
+    setNewMenu({ title: '', style: 'buttons', description: '' })
+    setRoleDraft({})
+    setPostDraft({})
+    setMenuDraft({})
     setConfigLoading(true)
     fetch(`/api/server-config/welcome?guild_id=${guild.id}`, { credentials: 'include' })
       .then(r => r.ok ? r.json() : null)
       .then(d => {
-        if (!d) return
+        if (!d || activeGuild.current !== guild.id) return
         setConfig(d.config)
         setChannels(d.channels || [])
       })
-      .finally(() => setConfigLoading(false))
+      .catch(() => { if (activeGuild.current === guild.id) setResult({ type: 'error', text: 'Could not load welcome settings.' }) })
+      .finally(() => { if (activeGuild.current === guild.id) setConfigLoading(false) })
     loadRoleMenus(guild)
   }, [])
 
   const loadRoleMenus = useCallback((guild) => {
+    if (activeGuild.current !== guild.id) return
     setRoleMenus([])
     setRmResult(null)
     setRmLoading(true)
     fetch(`/api/server-config/rolemenus?guild_id=${guild.id}`, { credentials: 'include' })
       .then(r => r.ok ? r.json() : null)
       .then(d => {
-        if (!d) return
+        if (!d || activeGuild.current !== guild.id) return
         setRoleMenus(d.menus || [])
         setRmChannels(d.channels || [])
         setRmRoles(d.roles || [])
       })
-      .finally(() => setRmLoading(false))
+      .catch(() => { if (activeGuild.current === guild.id) setRmResult({ type: 'error', text: 'Could not load role menus.' }) })
+      .finally(() => { if (activeGuild.current === guild.id) setRmLoading(false) })
   }, [])
 
   const rmCall = (url, opts) => {
+    const guildId = activeGuild.current
     setRmBusy(true)
     setRmResult(null)
     return fetch(url, {
@@ -86,14 +113,15 @@ export default function ServerSettings() {
     })
       .then(r => r.json().then(d => ({ ok: r.ok, ...d })))
       .then(d => {
+        if (activeGuild.current !== guildId) return { ok: false }
         if (!d.ok) setRmResult({ type: 'error', text: d.error || 'Something went wrong' })
         return d
       })
       .catch(() => {
-        setRmResult({ type: 'error', text: 'Network error' })
+        if (activeGuild.current === guildId) setRmResult({ type: 'error', text: 'Network error' })
         return { ok: false }
       })
-      .finally(() => setRmBusy(false))
+      .finally(() => { if (activeGuild.current === guildId) setRmBusy(false) })
   }
 
   const createRoleMenu = () => {
@@ -156,6 +184,7 @@ export default function ServerSettings() {
 
   const save = () => {
     if (!selectedGuild || !config) return
+    const guildId = selectedGuild.id
     setSaving(true)
     setResult(null)
     fetch('/api/server-config/welcome', {
@@ -165,9 +194,9 @@ export default function ServerSettings() {
       body: JSON.stringify({ guild_id: selectedGuild.id, ...config }),
     })
       .then(r => r.json().then(d => ({ ok: r.ok, ...d })))
-      .then(d => setResult(d.ok ? { type: 'success', text: 'Saved!' } : { type: 'error', text: d.error || 'Failed to save' }))
-      .catch(() => setResult({ type: 'error', text: 'Network error' }))
-      .finally(() => setSaving(false))
+      .then(d => { if (activeGuild.current === guildId) setResult(d.ok ? { type: 'success', text: 'Saved!' } : { type: 'error', text: d.error || 'Failed to save' }) })
+      .catch(() => { if (activeGuild.current === guildId) setResult({ type: 'error', text: 'Network error' }) })
+      .finally(() => { if (activeGuild.current === guildId) setSaving(false) })
   }
 
   const inputStyle = {
@@ -195,7 +224,7 @@ export default function ServerSettings() {
     <>
       <div className="page-hero">
         <h1 className="page-title">SERVER SETTINGS</h1>
-        <p className="page-subtitle">Configure DTEMPEST for your own server — no bot-owner access needed, just Manage Server permission.</p>
+        <p className="page-subtitle">Manage DCORE for your community. Choose a server to configure features, review changes and publish bot panels.</p>
       </div>
 
       <div className="panel" style={{ marginBottom: 20 }}>
@@ -204,7 +233,7 @@ export default function ServerSettings() {
           <div style={{ color: 'var(--text-secondary)', fontSize: 14 }}><i className="fas fa-circle-notch fa-spin"></i> Loading your servers...</div>
         ) : guilds.length === 0 ? (
           <div style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
-            No eligible servers found. You need <strong>Manage Server</strong> permission (or be the owner) on a server where DTEMPEST is present.
+            No eligible servers found. You need <strong>Manage Server</strong> permission (or be the owner) on a server where DCORE is present.
           </div>
         ) : (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
@@ -225,6 +254,8 @@ export default function ServerSettings() {
           </div>
         )}
       </div>
+
+      {selectedGuild && <ServerControlCenter key={selectedGuild.id} guild={selectedGuild} />}
 
       {selectedGuild && (
         <div className="panel">
@@ -335,6 +366,9 @@ export default function ServerSettings() {
                 const draft = roleDraft[menu.id] || { roleId: '', label: '', emoji: '' }
                 const usedRoleIds = new Set(menu.roles.map(r => r.role_id))
                 const availableRoles = rmRoles.filter(r => !usedRoleIds.has(r.id))
+                const previewMenu = { ...menu, ...menuDraft[menu.id], roles: [...menu.roles] }
+                const pendingRole = rmRoles.find(role => role.id === draft.roleId)
+                if (pendingRole && previewMenu.roles.length < 25) previewMenu.roles.push({ role_id: pendingRole.id, label: (draft.label || '').trim().slice(0, 80) || pendingRole.name, emoji: (draft.emoji || '').trim().slice(0, 32) })
                 return (
                   <div key={menu.id} style={{ background: 'var(--bg-input)', border: '1px solid var(--border-dim)', borderRadius: 10, padding: 16 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
@@ -348,6 +382,19 @@ export default function ServerSettings() {
                         <i className="fas fa-trash"></i> Delete
                       </button>
                     </div>
+
+                    <div className="rm-editor">
+                      <input aria-label={`Menu ${menu.menu_number} title`} maxLength={256} style={inputStyle} value={previewMenu.title} onChange={event => setMenuDraft(values => ({ ...values, [menu.id]: { ...values[menu.id], title: event.target.value } }))} />
+                      <select aria-label={`Menu ${menu.menu_number} style`} style={inputStyle} value={previewMenu.style} onChange={event => setMenuDraft(values => ({ ...values, [menu.id]: { ...values[menu.id], style: event.target.value } }))}>
+                        <option value="buttons">Buttons</option><option value="dropdown">Dropdown</option>
+                      </select>
+                      <textarea aria-label={`Menu ${menu.menu_number} description`} maxLength={1000} style={inputStyle} value={previewMenu.description || ''} onChange={event => setMenuDraft(values => ({ ...values, [menu.id]: { ...values[menu.id], description: event.target.value } }))} />
+                      <button type="button" className="btn-secondary" disabled={rmBusy || !menuDraft[menu.id] || !previewMenu.title.trim()} onClick={() => saveMenuDraft(menu.id)}>Save menu changes</button>
+                    </div>
+                    <RoleMenuPreview menu={previewMenu} />
+                    {(pendingRole || menuDraft[menu.id]) && <p className="server-control-muted">Eligibility uses saved menu options.</p>}
+                    <MemberPreview key={`${selectedGuild.id}:${menu.id}`} guildId={selectedGuild.id}
+                      action="preview.rolemenu" payload={{ menu_id: menu.id }} options={menu.roles} />
 
                     {menu.roles.length > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
@@ -376,12 +423,14 @@ export default function ServerSettings() {
                       <input
                         style={{ ...inputStyle, width: 'auto', flex: '1 1 120px' }}
                         placeholder="Label (optional)"
+                        maxLength={80}
                         value={draft.label}
                         onChange={e => setRoleDraft({ ...roleDraft, [menu.id]: { ...draft, label: e.target.value } })}
                       />
                       <input
                         style={{ ...inputStyle, width: 'auto', flex: '0 1 90px' }}
                         placeholder="Emoji"
+                        maxLength={32}
                         value={draft.emoji}
                         onChange={e => setRoleDraft({ ...roleDraft, [menu.id]: { ...draft, emoji: e.target.value } })}
                       />
@@ -418,6 +467,7 @@ export default function ServerSettings() {
                   <input
                     style={{ ...inputStyle, width: 'auto', flex: '1 1 200px' }}
                     placeholder="Title"
+                    maxLength={256}
                     value={newMenu.title}
                     onChange={e => setNewMenu({ ...newMenu, title: e.target.value })}
                   />
@@ -436,9 +486,11 @@ export default function ServerSettings() {
                 <input
                   style={{ ...inputStyle, marginTop: 8 }}
                   placeholder="Description (optional)"
+                  maxLength={1000}
                   value={newMenu.description}
                   onChange={e => setNewMenu({ ...newMenu, description: e.target.value })}
                 />
+                <RoleMenuPreview menu={{ ...newMenu, roles: [] }} />
               </div>
 
               {rmResult && (

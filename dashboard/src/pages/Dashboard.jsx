@@ -1,76 +1,9 @@
-import { useState } from 'react'
+import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../hooks/AuthContext'
 import { useApi } from '../hooks/useApi'
 import { useWeb3Wallet } from '../hooks/useWeb3Wallet'
 import { WalletConnectModal } from '../components/WalletConnectModal'
-import { Doughnut } from 'react-chartjs-2'
-import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
-
-ChartJS.register(ArcElement, Tooltip, Legend)
-
-function useUserDashboard() {
-  const { authenticated } = useAuth()
-  return useApi(authenticated ? '/api/user/dashboard' : null, { interval: 60000 })
-}
-
 const rankColors = { Novice: '#6b82a6', Miner: '#00d4ff', Veteran: '#00ff88', Elite: '#ffd700', Legend: '#ff00aa' }
-
-function PortfolioChart({ balances }) {
-  const top = balances.filter(b => b.usd_value > 0).slice(0, 8)
-  if (top.length === 0) return null
-  const othersVal = balances.slice(8).reduce((s, b) => s + b.usd_value, 0)
-  const bgColors = ['#00d4ff', '#ff00aa', '#ffd700', '#00ff88', '#a855f7', '#ff8800', '#ff3355', '#6b82a6']
-
-  // Chart.js's built-in legend can only draw plain text on the canvas — for
-  // custom Discord emoji tokens, b.emoji is a raw <:name:id> string, which
-  // just renders as that literal text (no image). Building the legend as
-  // real DOM below instead lets it show the same token icon images as the
-  // Token Balances list (tokenIcon/img), not the emoji code.
-  const legendItems = top.map((b, i) => ({
-    icon: tokenIcon(b), emoji: String(b.emoji || '🪙'), symbol: String(b.symbol ?? ''), color: bgColors[i],
-  }))
-  const data = top.map(b => b.usd_value)
-  if (othersVal > 0) {
-    data.push(othersVal)
-    bgColors.push('#3d5278')
-    legendItems.push({ icon: null, emoji: null, symbol: 'Others', color: '#3d5278' })
-  }
-  const labels = legendItems.map(l => l.symbol)
-
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 16, height: 220 }}>
-      <div style={{ flex: '0 0 200px', height: 200 }}>
-        <Doughnut data={{
-          labels,
-          datasets: [{ data, backgroundColor: bgColors, borderColor: '#0a0a0b', borderWidth: 2, hoverBorderColor: '#6ee7f0' }]
-        }} options={{
-          responsive: true, maintainAspectRatio: false, cutout: '65%',
-          plugins: {
-            legend: { display: false },
-            // Canvas fillStyle/strokeStyle can't resolve CSS var() — Chart.js
-            // renders these straight to the 2D context, not through the DOM,
-            // so a var() string silently falls back to canvas's default black.
-            // Same resolved values as theme-v4.css's --text/--text-2/--line-strong.
-            tooltip: { backgroundColor: '#121215ee', borderColor: 'rgba(255, 255, 255, 0.13)', borderWidth: 1, padding: 10, cornerRadius: 8, titleColor: '#f4f4f2', bodyColor: '#a2a2ac',
-              callbacks: { label: ctx => ` $${ctx.parsed.toFixed(4)}` }
-            }
-          }
-        }} />
-      </div>
-      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 9, maxHeight: 220, overflowY: 'auto' }}>
-        {legendItems.map((l, i) => (
-          <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 8, fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-2)' }}>
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: l.color, flexShrink: 0 }} />
-            {l.icon
-              ? <img src={l.icon} alt={l.symbol} style={{ width: 15, height: 15, borderRadius: '50%', flexShrink: 0 }} loading="lazy" />
-              : l.emoji ? <span style={{ flexShrink: 0, fontSize: 12 }}>{l.emoji}</span> : null}
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{l.symbol}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
 
 function StatCard({ icon, value, label, color, sub }) {
   return (
@@ -488,9 +421,107 @@ function Web3FastDepositPanel({ depositAddresses }) {
   )
 }
 
+function PanelState({ result, label }) {
+  if (result.error) return <p role="alert">Could not load {label}.{' '}
+    <button type="button" className="btn-secondary" onClick={result.refetch}>Retry</button>
+  </p>
+  return result.loading ? <p role="status">Loading {label}…</p> : null
+}
+
+function DeferredPanel({ children }) {
+  const node = useRef(null)
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    if (visible) return
+    if (!window.IntersectionObserver) {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect()
+        setVisible(true)
+      }
+    }, { rootMargin: '120px' })
+    observer.observe(node.current)
+    return () => observer.disconnect()
+  }, [visible])
+  return <div ref={node} style={{ minHeight: visible ? undefined : 160 }}>{visible ? children : null}</div>
+}
+
+class ChartBoundary extends Component {
+  state = { failed: false }
+  static getDerivedStateFromError() { return { failed: true } }
+  render() {
+    return this.state.failed ? <p role="alert">Could not load the portfolio chart.{' '}
+      <button type="button" className="btn-secondary" onClick={this.props.retry}>Retry</button>
+    </p> : this.props.children
+  }
+}
+
+function PortfolioGraph({ balances }) {
+  const [attempt, setAttempt] = useState(0)
+  const Chart = useMemo(() => lazy(() => import('../components/PortfolioChart')), [attempt])
+  return <ChartBoundary key={attempt} retry={() => setAttempt(number => number + 1)}>
+    <Suspense fallback={<p role="status">Loading portfolio chart…</p>}>
+      <Chart balances={balances} tokenIcon={tokenIcon} />
+    </Suspense>
+  </ChartBoundary>
+}
+
+function PendingOperations({ result }) {
+  return <section className="panel" aria-label="Pending operations">
+    <div className="panel-title">PENDING OPERATIONS</div>
+    <PanelState result={result} label="pending operations" />
+    {result.data?.operations.length === 0 && <p>No pending operations.</p>}
+    {result.data?.operations.map(operation => <div className="server-setting-row" key={operation.reference}>
+      <strong>{operation.kind.startsWith('withdraw') ? 'Withdrawal' : 'Deposit'} · {operation.amount} {operation.token}</strong>
+      <p>{operation.network.toUpperCase()} · {operation.status} · {new Date(operation.created).toLocaleString()}</p>
+      {operation.explorer_url && <a href={operation.explorer_url} target="_blank" rel="noopener noreferrer">View on explorer</a>}
+      {operation.status === 'Needs review' && <p>In Discord, open <code>/ticket operation {operation.reference}</code>.</p>}
+    </div>)}
+  </section>
+}
+
+function DeferredMining() {
+  const result = useApi('/api/user/dashboard?part=mining', { interval: 60000 })
+  return <>
+    <PanelState result={result} label="mining stats" />
+    {result.data && <MiningPanel mining={result.data.mining || {}} upgradeDefs={result.data.upgrade_defs || {}} />}
+  </>
+}
+
+function TransactionPanel() {
+  const result = useApi('/api/user/dashboard?part=history', { interval: 60000 })
+  const txs = result.data?.recent_transactions || []
+  if (!result.data) return <div className="panel"><PanelState result={result} label="transactions" /></div>
+  return (
+        <div className="panel">
+          <PanelState result={result} label="transactions" />
+          {txs.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: 24, color: 'var(--text-dim)' }}>
+              <i className="fas fa-exchange-alt" style={{ fontSize: 24, marginBottom: 8, display: 'block' }}></i>
+              <p>No transactions found.</p>
+            </div>
+          ) : (
+            <>
+              {txs.map((tx, i) => <TxRow key={i} tx={tx} />)}
+              <div style={{ marginTop: 8, textAlign: 'center' }}>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-dim)', letterSpacing: 1 }}>
+                  SHOWING LAST {txs.length} TRANSACTIONS
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+  )
+}
+
 export default function Dashboard() {
   const { authenticated } = useAuth()
-  const { data: D, loading, error } = useUserDashboard()
+  const summary = useApi(authenticated ? '/api/user/dashboard?part=summary' : null, { interval: 60000 })
+  const pending = useApi(authenticated ? '/api/user/dashboard?part=pending' : null, { interval: 60000 })
+  const D = summary.data
 
   if (!authenticated) {
     return (
@@ -501,21 +532,19 @@ export default function Dashboard() {
     )
   }
 
-  if (loading && !D) return <div style={{ textAlign: 'center', padding: 60 }}><i className="fas fa-circle-notch fa-spin"></i> Loading dashboard...</div>
-  if (error) return <div style={{ textAlign: 'center', padding: 60, color: 'var(--red)' }}>Error loading dashboard.</div>
-  if (!D) return null
+  if (!D) return <div className="account-workspace">
+    <div className="panel"><PanelState result={summary} label="wallet balances" /></div>
+    <PendingOperations result={pending} />
+  </div>
 
   const wallet = D.wallet || {}
   const balances = D.balances || []
-  const txs = D.recent_transactions || []
-  const mining = D.mining || {}
-  const upgradeDefs = D.upgrade_definitions || {}
   const avatarUrl = D.user?.avatar_url
 
   return (
-    <div className="flat-hover-page">
-      <div className="panel" style={{ display: 'flex', alignItems: 'center', gap: 20, marginBottom: 24, flexWrap: 'wrap' }}>
-        {avatarUrl && <img src={avatarUrl} alt="" style={{ width: 64, height: 64, borderRadius: 16, border: '2px solid var(--border-glow)' }} />}
+    <div className="flat-hover-page account-workspace">
+      <div className="panel account-overview">
+        {avatarUrl && <img src={avatarUrl} alt="" style={{ width: 64, height: 64, borderRadius: 16, border: '1px solid var(--border-dim)' }} />}
         <div>
           <div style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 800, color: 'var(--text-primary)', letterSpacing: 1 }}>
         {String(D.user?.username ?? '')}
@@ -525,10 +554,10 @@ export default function Dashboard() {
             <span className="rank-tag" style={{ color: rankColors[wallet.rank] || 'var(--text-secondary)', borderColor: rankColors[wallet.rank] || 'var(--border-dim)' }}>
               {String(wallet.rank || 'Novice')}
             </span>
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--cyan)', padding: '2px 8px', background: 'var(--bg-input)', borderRadius: 4, border: '1px solid var(--border-dim)' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-secondary)', padding: '2px 8px', background: 'var(--bg-input)', borderRadius: 4, border: '1px solid var(--border-dim)' }}>
               LV {wallet.level || 1}
             </span>
-            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--gold)', padding: '2px 8px', background: 'var(--bg-input)', borderRadius: 4, border: '1px solid var(--border-dim)' }}>
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-secondary)', padding: '2px 8px', background: 'var(--bg-input)', borderRadius: 4, border: '1px solid var(--border-dim)' }}>
               {Number(wallet.xp || 0).toLocaleString()} XP
             </span>
             {wallet.nft_verified && (
@@ -538,21 +567,20 @@ export default function Dashboard() {
             )}
           </div>
         </div>
-        <div style={{ marginLeft: 'auto', textAlign: 'right' }}>
+        <div className="account-portfolio">
           <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-dim)', letterSpacing: 1, marginBottom: 4 }}>PORTFOLIO VALUE</div>
-          <div style={{ fontFamily: 'var(--font-display)', fontSize: 28, fontWeight: 900, color: 'var(--emerald)' }}>
+          <div className="account-balance">
             ${Number(D.total_usd || 0).toFixed(2)}
           </div>
         </div>
       </div>
 
-      <ProgressPanel />
+      <PendingOperations result={pending} />
 
-      <Web3FastDepositPanel depositAddresses={wallet.deposit_addresses} />
-
-      <div className="grid-2" style={{ marginTop: 24 }}>
+      <div id="wallet" className="grid-2 task-anchor" style={{ marginTop: 24 }}>
         <div className="panel">
           <div className="panel-title"><i className="fas fa-wallet"></i> TOKEN BALANCES</div>
+          {summary.error && <PanelState result={summary} label="wallet balances" />}
           {balances.length === 0 ? (
             <div style={{ textAlign: 'center', padding: 24, color: 'var(--text-dim)' }}>
               <i className="fas fa-coins" style={{ fontSize: 24, marginBottom: 8, display: 'block' }}></i>
@@ -577,10 +605,13 @@ export default function Dashboard() {
               <p>No priced assets to display chart.</p>
             </div>
           ) : (
-            <PortfolioChart balances={balances} />
+            <DeferredPanel><PortfolioGraph balances={balances} /></DeferredPanel>
           )}
         </div>
       </div>
+
+      <ProgressPanel />
+      <Web3FastDepositPanel depositAddresses={wallet.deposit_addresses} />
 
       <section style={{ marginTop: 24 }}>
         <div className="section-header">
@@ -588,32 +619,16 @@ export default function Dashboard() {
           <div className="section-title">MINING</div>
           <div className="section-desc">YOUR STATS</div>
         </div>
-        <MiningPanel mining={mining} upgradeDefs={upgradeDefs} />
+        <DeferredPanel><DeferredMining /></DeferredPanel>
       </section>
 
-      <section style={{ marginTop: 24 }}>
+      <section id="activity" className="task-anchor" style={{ marginTop: 24 }}>
         <div className="section-header">
           <div className="section-icon"><i className="fas fa-exchange-alt"></i></div>
           <div className="section-title">TRANSACTIONS</div>
           <div className="section-desc">RECENT</div>
         </div>
-        <div className="panel">
-          {txs.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 24, color: 'var(--text-dim)' }}>
-              <i className="fas fa-exchange-alt" style={{ fontSize: 24, marginBottom: 8, display: 'block' }}></i>
-              <p>No transactions found.</p>
-            </div>
-          ) : (
-            <>
-              {txs.map((tx, i) => <TxRow key={i} tx={tx} />)}
-              <div style={{ marginTop: 8, textAlign: 'center' }}>
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-dim)', letterSpacing: 1 }}>
-                  SHOWING LAST {txs.length} TRANSACTIONS
-                </span>
-              </div>
-            </>
-          )}
-        </div>
+        <DeferredPanel><TransactionPanel /></DeferredPanel>
       </section>
 
       {wallet.deposit_addresses && Object.keys(wallet.deposit_addresses).length > 0 && (

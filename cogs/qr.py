@@ -4,7 +4,6 @@ import logging
 
 import discord
 from discord.ext import commands
-from discord import app_commands
 
 logger = logging.getLogger(__name__)
 
@@ -17,11 +16,7 @@ class QRGenerator(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="qr", description="Generate a QR code from text or a URL")
-    @app_commands.describe(
-        text="Text or URL to encode (max 500 chars)",
-        size="QR module size in pixels (4-24, default 10)"
-    )
+    @commands.command(name="qr", description="Generate a QR code from text or a URL")
     async def qr(self, ctx: commands.Context, text: str, size: int = 10):
         text = (text or "").strip()
         if not text:
@@ -38,7 +33,7 @@ class QRGenerator(commands.Cog):
             import qrcode
             from qrcode.constants import ERROR_CORRECT_M
         except ImportError:
-            await ctx.send("❌ The `qrcode` library is not installed. Run `pip install qrcode`.", ephemeral=True)
+            await ctx.send("❌ QR images are temporarily unavailable. Please contact support.", ephemeral=True)
             return
 
         await ctx.defer(ephemeral=True)

@@ -10,8 +10,8 @@ from datetime import datetime, timezone
 from .deposit_handlers.wax import WaxDeposit
 from .deposit_handlers.bnb import BnbDeposit
 from .deposit_handlers.polygon import PolygonDeposit
-from .deposit_handlers.banano import BananoDeposit, _banano_lock
-from .deposit_handlers.nano import NanoDeposit, _nano_lock
+from .deposit_handlers.banano import BananoDeposit
+from .deposit_handlers.nano import NanoDeposit
 from .deposit_handlers.xrp import XrpDeposit
 from .deposit_handlers.stellar import StellarDeposit
 from .deposit_handlers.solana import SolanaDeposit
@@ -25,10 +25,12 @@ from .deposit_handlers.ton import TonDeposit
 from .deposit_handlers.doge import DogeDeposit
 from .deposit_handlers.ltc import LtcDeposit
 from .deposit_handlers.basechain import BasechainDeposit
-from tools.banano_helper import sweep_all_wallets as sweep_banano_wallets
-from tools.nano_helper import sweep_all_wallets as sweep_nano_wallets
 from tools.solana_helper import sweep_all_wallets as sweep_solana_wallets
 from tools.sweeper import Sweeper
+from tools.help_branding import COLOR, emoji
+from tools.deposit_ui import (build_deposit_embed, build_guide_embed, build_safety_embed,
+                              build_overview, deposit_files, memo_label, network_key,
+                              send_deposit_card)
 
 log = logging.getLogger("deposit")
 
@@ -36,51 +38,75 @@ log = logging.getLogger("deposit")
 class DepositButtonsView(View):
     """Vista con botones para mostrar informacion detallada de deposito"""
 
-    def __init__(self, author, blockchain: str, token: str, address: str, extra: str):
-        super().__init__(timeout=180)
+    def __init__(self, author, blockchain: str, token: str, address: str, extra: str, bot=None):
+        super().__init__(timeout=300)
         self.author = author
         self.blockchain = blockchain
         self.token = token
         self.address = address
         self.extra = extra
+        self.bot = bot
+        self.message = None
 
-        btn_how = Button(emoji="📝", label="How to Deposit", style=discord.ButtonStyle.primary)
+        btn_how = Button(emoji=emoji(bot, 'mascot'), label="How to deposit", style=discord.ButtonStyle.secondary, row=1)
         btn_how.callback = self.show_how_to
         self.add_item(btn_how)
 
-        btn_warn = Button(emoji="⚠️", label="Warnings", style=discord.ButtonStyle.danger)
+        btn_warn = Button(emoji=emoji(bot, 'reputation'), label="Before you send", style=discord.ButtonStyle.secondary, row=1)
         btn_warn.callback = self.show_warnings
         self.add_item(btn_warn)
 
-        btn_links = Button(emoji="🔗", label="Useful Links", style=discord.ButtonStyle.secondary)
+        btn_links = Button(emoji=emoji(bot, 'dashboard'), label="Wallets & explorers", style=discord.ButtonStyle.secondary, row=1)
         btn_links.callback = self.show_links
         self.add_item(btn_links)
 
-        btn_copy = Button(emoji="📋", label="Copy Address", style=discord.ButtonStyle.success)
+        copy_label = 'Copy details' if memo_label(blockchain) else 'Copy invoice' if network_key(blockchain) == 'lightning' else 'Copy address'
+        btn_copy = Button(emoji=emoji(bot, 'economy'), label=copy_label, style=discord.ButtonStyle.primary, row=0)
         btn_copy.callback = self.copy_address
         self.add_item(btn_copy)
 
-        btn_qr = Button(emoji="📱", label="QR Code", style=discord.ButtonStyle.secondary)
+        btn_qr = Button(emoji=emoji(bot, 'search'), label="QR code", style=discord.ButtonStyle.secondary, row=0)
         btn_qr.callback = self.show_qr
         self.add_item(btn_qr)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author.id:
-            await interaction.response.send_message("❌ Este mensaje no es para ti.", ephemeral=True)
+            await interaction.response.send_message("Open /deposit to get your own deposit details.", ephemeral=True)
             return False
         return True
 
     async def show_how_to(self, interaction: discord.Interaction):
         embed = self._build_howto_embed()
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await self._send_detail(interaction, embed)
 
     async def show_warnings(self, interaction: discord.Interaction):
         embed = self._build_warnings_embed()
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await self._send_detail(interaction, embed)
 
     async def show_links(self, interaction: discord.Interaction):
         embed = self._build_links_embed()
-        await interaction.response.send_message(embed=embed, ephemeral=True)
+        await self._send_detail(interaction, embed)
+
+    async def _send_detail(self, interaction, embed):
+        files = deposit_files()
+        try:
+            try:
+                await interaction.response.send_message(embed=embed, files=files, ephemeral=True)
+            except discord.Forbidden:
+                embed.set_thumbnail(url=None)
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+        finally:
+            for file in files:
+                file.close()
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        if self.message:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
 
     async def copy_address(self, interaction: discord.Interaction):
         if self.blockchain == 'wax':
@@ -95,7 +121,14 @@ class DepositButtonsView(View):
             text = f"Address: {self.address}\nComment / Memo: {self.extra}"
         else:
             text = self.address
-        await interaction.response.send_message(f"📋 Copy this information:\n```\n{text}\n```", ephemeral=True)
+        if len(text) > 1850:
+            file = discord.File(io.BytesIO(text.encode('utf-8')), filename='deposit-details.txt')
+            try:
+                await interaction.response.send_message('Your complete deposit details:', file=file, ephemeral=True)
+            finally:
+                file.close()
+        else:
+            await interaction.response.send_message(f"Copy the details exactly as shown:\n```\n{text}\n```", ephemeral=True)
 
     def _qr_payload(self) -> str:
         """The exact string encoded into the QR — a chain-specific deep-link
@@ -141,509 +174,22 @@ class DepositButtonsView(View):
             await interaction.followup.send(f"❌ Failed to generate QR code: {e}", ephemeral=True)
             return
 
-        embed = discord.Embed(
-            title=f"📱 {self.token} Deposit QR",
-            description=f"Scan with your wallet app to send **{self.token}** to this address.\n```fix\n{self.address}\n```",
-            color=0x00BFFF,
-        )
-        memo_labels = {"wax": "Memo", "xrp": "Destination Tag", "stellar": "Memo ID",
-                       "ton": "Comment / Memo", "toncoin": "Comment / Memo"}
-        if self.extra and self.blockchain in memo_labels:
-            embed.add_field(
-                name=f"📝 {memo_labels[self.blockchain]} — still required!",
-                value=f"```fix\n{self.extra}\n```",
-                inline=False
-            )
+        embed = build_deposit_embed(self.bot, self.blockchain, self.token, self.address, self.extra, artwork=False)
+        embed.title = f'{self.token} · Deposit QR'
         embed.set_image(url="attachment://deposit_qr.png")
-        embed.set_footer(text="DTEMPEST Wallet System")
+        embed.set_footer(text="DCORE · Scan, then verify the network and any required memo or tag")
         await interaction.followup.send(embed=embed, file=discord.File(buffer, filename="deposit_qr.png"), ephemeral=True)
 
     def _build_howto_embed(self) -> discord.Embed:
-        embed = discord.Embed(
-            title=f"📝 How to Deposit {self.token}",
-            color=0x5865F2,
-            timestamp=datetime.now(timezone.utc)
-        )
-
-        if self.blockchain == 'wax':
-            embed.set_thumbnail(url="https://i.ibb.co/wN0ZLPf/wax-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Wallet",
-                value="Open your WAX wallet:\n• MyCloudWallet\n• Wombat\n• Anchor\n• WaxCloud",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Go to Transfer",
-                value="Find the **Transfer** or **Send** option",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Fill Details",
-                value=f"**To:** `{self.address}`\n**Memo:** `{self.extra}` ⚠️ **REQUIRED**",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 4 — Confirm",
-                value="Verify the memo is correct and confirm the transaction",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="Your deposit will be credited in **1-2 minutes** after sending.",
-                inline=False
-            )
-
-        elif self.blockchain == 'bnb':
-            embed.set_thumbnail(url="https://i.ibb.co/G7Q4n0M/bnb-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Wallet",
-                value="Open MetaMask, Trust Wallet or any BSC-compatible wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Verify Network",
-                value="Make sure you're on **BNB Smart Chain**\nChain ID: **56**",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send",
-                value=f"Send your **{self.token}** to:\n`{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 4 — Wait for Confirmations",
-                value="The system waits for **12 confirmations** (~1 minute)",
-                inline=False
-            )
-
-        elif self.blockchain == 'polygon':
-            embed.set_thumbnail(url="https://i.ibb.co/QKqYQ7c/polygon-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Wallet",
-                value="Open MetaMask, Trust Wallet or any Polygon-compatible wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Verify Network",
-                value="Make sure you're on **Polygon Mainnet**\nChain ID: **137**",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send",
-                value=f"Send your **{self.token}** to:\n`{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 4 — Wait for Confirmations",
-                value="The system waits for **128 confirmations** (~2-5 minutes)",
-                inline=False
-            )
-
-        elif self.blockchain == 'nano':
-            embed.set_thumbnail(url="https://i.ibb.co/0jJqXQr/nano-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Wallet",
-                value="Open Natrium, Nault or any Nano-compatible wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Go to Send",
-                value="Find the **Send** option in your wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Fill Details",
-                value=f"**To:** `{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 4 — Confirm",
-                value="Verify the address is correct and confirm the transaction",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="Nano transactions are feeless and near-instant — credited within **~60s**.",
-                inline=False
-            )
-
-        elif self.blockchain in ('arbitrum', 'arbitrum_one'):
-            embed.set_thumbnail(url="https://i.ibb.co/L5hKvhL/arbitrum-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Wallet",
-                value="Open MetaMask, Rabby, Rainbow or any Arbitrum-compatible wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Verify Network",
-                value="Make sure you're on **Arbitrum One**\nChain ID: **42161**",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send",
-                value=f"Send your **{self.token}** to:\n`{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="Arbitrum deposits confirm in **~1-2 minutes**.",
-                inline=False
-            )
-
-        elif self.blockchain in ('optimism', 'op'):
-            embed.set_thumbnail(url="https://i.ibb.co/gV2rY61/optimism-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Wallet",
-                value="Open MetaMask, Coinbase Wallet, Rainbow or any OP-compatible wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Verify Network",
-                value="Make sure you're on **Optimism Mainnet**\nChain ID: **10**",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send",
-                value=f"Send your **{self.token}** to:\n`{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="Optimism deposits confirm in **~1-2 minutes**.",
-                inline=False
-            )
-
-        elif self.blockchain in ('avalanche', 'avax'):
-            embed.set_thumbnail(url="https://i.ibb.co/3sX8M8j/avalanche-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Wallet",
-                value="Open Core Wallet, MetaMask, Trust Wallet or any Avalanche-compatible wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Verify Network",
-                value="Make sure you're on **Avalanche C-Chain**\nChain ID: **43114**",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send",
-                value=f"Send your **{self.token}** to:\n`{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="Avalanche deposits confirm in **~30-60 seconds**.",
-                inline=False
-            )
-
-        elif self.blockchain in ('sonic', 'fantom'):
-            embed.set_thumbnail(url="https://i.ibb.co/v4yJ704/sonic-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Wallet",
-                value="Open MetaMask, Rabby, Trust Wallet or any Sonic-compatible wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Verify Network",
-                value="Make sure you're on **Sonic Mainnet** (Chain ID: **146**)",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send",
-                value=f"Send your **{self.token}** to:\n`{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="Sonic transactions are sub-second — credited in **~30s**.",
-                inline=False
-            )
-
-        elif self.blockchain in ('lightning', 'btc', 'sats', 'ln'):
-            embed.set_thumbnail(url="https://i.ibb.co/3s3pW17/lightning-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Lightning Wallet",
-                value="Open Phoenix, Wallet of Satoshi, Strike, CashApp, Zeus, Alby or Muun",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Scan or Copy Invoice",
-                value=f"Scan the QR code or copy the **BOLT11 invoice**:\n`{self.address[:32]}...`",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send Payment",
-                value="Confirm the payment in your wallet. Settlement is **instant** (~1 second).",
-                inline=False
-            )
-
-        elif self.blockchain in ('tron', 'trx'):
-            embed.set_thumbnail(url="https://i.ibb.co/b3XvNkm/tron-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open TRON Wallet",
-                value="Open TronLink, Trust Wallet, Binance or any TRON-compatible wallet/exchange",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Verify Network",
-                value="Select **TRON (TRC-20 / TRX)** network",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send",
-                value=f"Send your **{self.token}** to:\n`{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="TRON deposits confirm in **~1 minute**.",
-                inline=False
-            )
-
-        elif self.blockchain in ('ton', 'toncoin'):
-            embed.set_thumbnail(url="https://i.ibb.co/3s6Zg7c/ton-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open TON Wallet",
-                value="Open Tonkeeper, MyTonWallet, Telegram @wallet or any TON wallet/exchange",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Fill Address & Memo",
-                value=f"**To:** `{self.address}`\n**Comment / Memo:** `{self.extra}` ⚠️ **REQUIRED**",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 3 — Send",
-                value=f"Send your **{self.token}**. Make sure the comment is included!",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="TON deposits confirm in **~1-2 minutes**.",
-                inline=False
-            )
-
-        elif self.blockchain in ('doge', 'dogecoin'):
-            embed.set_thumbnail(url="https://i.ibb.co/6P0L8pT/doge-logo.png")
-            embed.add_field(
-                name="📍 Step 1 — Open Dogecoin Wallet",
-                value="Open MyDoge, Trust Wallet, Exodus, Binance or any Dogecoin wallet",
-                inline=False
-            )
-            embed.add_field(
-                name="📍 Step 2 — Send DOGE",
-                value=f"Send **DOGE** to your personal address:\n`{self.address}`",
-                inline=False
-            )
-            embed.add_field(
-                name="⏱️ Processing Time",
-                value="Dogecoin deposits confirm in **~1-3 minutes** (1-2 network blocks).",
-                inline=False
-            )
-
-        else:
-            embed.add_field(
-                name="Instructions",
-                value=f"Send {self.token} to `{self.address}` on {self.blockchain.upper()} network",
-                inline=False
-            )
-
-        embed.set_footer(text="DTEMPEST Deposit Assistant")
-        return embed
+        return build_guide_embed(self.bot, self.blockchain, self.token, self.address, self.extra)
 
     def _build_warnings_embed(self) -> discord.Embed:
-        embed = discord.Embed(
-            title=f"⚠️ Warnings — {self.token} Deposit",
-            color=0xFF0000,
-            timestamp=datetime.now(timezone.utc)
-        )
-
-        if self.blockchain == 'wax':
-            embed.set_thumbnail(url="https://i.ibb.co/wN0ZLPf/wax-logo.png")
-            embed.add_field(
-                name="🚨 CRITICAL — Memo Required",
-                value=f"• **WITHOUT MEMO, YOU WILL LOSE YOUR FUNDS**\n• Your memo is: `{self.extra}`\n• Copy it EXACTLY as shown",
-                inline=False
-            )
-            embed.add_field(
-                name="🚫 DO NOT Send",
-                value="• NFTs\n• Tokens from other blockchains\n• Tokens not on the supported list",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Important",
-                value="• Verify the destination account is correct\n• Do not use someone else's memo\n• Keep your memo in a safe place",
-                inline=False
-            )
-
-        elif self.blockchain == 'bnb':
-            embed.set_thumbnail(url="https://i.ibb.co/G7Q4n0M/bnb-logo.png")
-            embed.add_field(
-                name="🚨 WRONG NETWORK = FUNDS LOST",
-                value="• Only send on **BNB Smart Chain (BEP20)**\n• **NO** BNB Beacon Chain (BEP2)\n• **NO** Ethereum (ERC20)\n• **NO** other networks",
-                inline=False
-            )
-            embed.add_field(
-                name="🚫 DO NOT Send",
-                value=f"• Tokens other than {self.token}\n• NFTs\n• Tokens from other networks",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Important",
-                value="• You need BNB for gas fees\n• Double-check the network before sending",
-                inline=False
-            )
-
-        elif self.blockchain == 'polygon':
-            embed.set_thumbnail(url="https://i.ibb.co/QKqYQ7c/polygon-logo.png")
-            embed.add_field(
-                name="🚨 WRONG NETWORK = FUNDS LOST",
-                value="• Only send on **Polygon Network**\n• **NO** Ethereum Mainnet\n• **NO** Arbitrum, Optimism or other L2s\n• **NO** other networks",
-                inline=False
-            )
-            embed.add_field(
-                name="🚫 DO NOT Send",
-                value=f"• Tokens other than {self.token}\n• NFTs\n• Tokens from other networks",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Important",
-                value="• You need MATIC for gas fees\n• Double-check the network before sending",
-                inline=False
-            )
-
-        elif self.blockchain == 'nano':
-            embed.set_thumbnail(url="https://i.ibb.co/0jJqXQr/nano-logo.png")
-            embed.add_field(
-                name="🚨 WRONG NETWORK = FUNDS LOST",
-                value="• Only send genuine **Nano (XNO)**\n• **NO** Banano — different network, different address format\n• **NO** other networks",
-                inline=False
-            )
-            embed.add_field(
-                name="🚫 DO NOT Send",
-                value="• Tokens other than NANO\n• Banano (BAN) — despite the similar address format, it is a different network",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Important",
-                value="• Double-check the full address before sending\n• Nano has no memo field — the address alone identifies you",
-                inline=False
-            )
-
-        elif self.blockchain in ('arbitrum', 'arbitrum_one'):
-            embed.set_thumbnail(url="https://i.ibb.co/L5hKvhL/arbitrum-logo.png")
-            embed.add_field(
-                name="🚨 WRONG NETWORK = FUNDS LOST",
-                value="• Only send on **Arbitrum One** network\n• **NO** Ethereum Mainnet\n• **NO** Arbitrum Nova or other L2s without verifying",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Important",
-                value="• You need ETH on Arbitrum for future gas fees\n• Double-check network selection before sending",
-                inline=False
-            )
-
-        elif self.blockchain in ('optimism', 'op'):
-            embed.set_thumbnail(url="https://i.ibb.co/gV2rY61/optimism-logo.png")
-            embed.add_field(
-                name="🚨 WRONG NETWORK = FUNDS LOST",
-                value="• Only send on **Optimism Mainnet (OP)**\n• **NO** Ethereum Mainnet\n• **NO** other Superchain networks without verifying",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Important",
-                value="• You need ETH on Optimism for gas fees\n• Ensure your exchange supports OP withdrawals",
-                inline=False
-            )
-
-        elif self.blockchain in ('avalanche', 'avax'):
-            embed.set_thumbnail(url="https://i.ibb.co/3sX8M8j/avalanche-logo.png")
-            embed.add_field(
-                name="🚨 WRONG CHAIN = FUNDS LOST",
-                value="• Only send on **Avalanche C-Chain (Contract Chain)**\n• **NO** X-Chain (Exchange Chain)\n• **NO** P-Chain (Platform Chain)",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Important",
-                value="• Ensure destination is C-Chain format (`0x...`)\n• AVAX is required for gas fees",
-                inline=False
-            )
-
-        elif self.blockchain in ('sonic', 'fantom'):
-            embed.set_thumbnail(url="https://i.ibb.co/v4yJ704/sonic-logo.png")
-            embed.add_field(
-                name="🚨 WRONG NETWORK = FUNDS LOST",
-                value="• Only send on **Sonic Mainnet**\n• Verify Chain ID is **146**",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Important",
-                value="• Sonic has ultra-low fees in native S tokens",
-                inline=False
-            )
-
-        elif self.blockchain in ('lightning', 'btc', 'sats', 'ln'):
-            embed.set_thumbnail(url="https://i.ibb.co/3s3pW17/lightning-logo.png")
-            embed.add_field(
-                name="🚨 ON-CHAIN BTC != LIGHTNING",
-                value="• Do **NOT** send on-chain Bitcoin to this invoice!\n• Only pay using a **Lightning Network** enabled wallet.",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Invoice Expiry",
-                value="• Lightning invoices typically expire after 1-24 hours.\n• If expired, generate a new invoice using `/deposit BTC`.",
-                inline=False
-            )
-
-        elif self.blockchain in ('tron', 'trx'):
-            embed.set_thumbnail(url="https://i.ibb.co/b3XvNkm/tron-logo.png")
-            embed.add_field(
-                name="🚨 WRONG NETWORK = FUNDS LOST",
-                value="• Only send on **TRON (TRC-20)** network\n• **NO** Ethereum (ERC20)\n• **NO** BSC (BEP20)",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Energy & Bandwidth",
-                value="• Ensure destination address starts with `T`",
-                inline=False
-            )
-
-        elif self.blockchain in ('ton', 'toncoin'):
-            embed.set_thumbnail(url="https://i.ibb.co/3s6Zg7c/ton-logo.png")
-            embed.add_field(
-                name="🚨 CRITICAL — Comment / Memo Required",
-                value=f"• **WITHOUT MEMO, FUNDS CANNOT BE CREDITED AUTOMATICALLY**\n• Your memo is: `{self.extra}`\n• Include it in the transaction comment!",
-                inline=False
-            )
-
-        elif self.blockchain in ('doge', 'dogecoin'):
-            embed.set_thumbnail(url="https://i.ibb.co/6P0L8pT/doge-logo.png")
-            embed.add_field(
-                name="🚨 MAINNET DOGECOIN ONLY",
-                value="• Only send native **Dogecoin**\n• Do **NOT** send BSC-pegged or wrapped DOGE tokens to this address!",
-                inline=False
-            )
-            embed.add_field(
-                name="⚠️ Address Check",
-                value="• Ensure address starts with `D`",
-                inline=False
-            )
-
-        else:
-            embed.add_field(
-                name="⚠️ Warning",
-                value=f"Verify you're sending on the correct network: **{self.blockchain.upper()}**",
-                inline=False
-            )
-
-        embed.set_footer(text="⚠️ Read this BEFORE depositing • DTEMPEST Security")
-        return embed
+        return build_safety_embed(self.bot, self.blockchain, self.token, self.extra)
 
     def _build_links_embed(self) -> discord.Embed:
         embed = discord.Embed(
             title=f"🔗 Useful Links — {self.blockchain.upper()}",
-            color=0x2ECC71,
-            timestamp=datetime.now(timezone.utc)
+            color=COLOR
         )
 
         if self.blockchain == 'wax':
@@ -912,7 +458,10 @@ class DepositButtonsView(View):
                 inline=False
             )
 
-        embed.set_footer(text="DTEMPEST Resources Hub")
+        embed.title = 'Wallets & explorers'
+        embed.set_author(name='DCORE · Deposits')
+        embed.set_thumbnail(url='attachment://dcore-mascot.png')
+        embed.set_footer(text='DCORE · Resources for your selected network')
         return embed
 
 
@@ -960,24 +509,7 @@ class Deposit(commands.Cog):
         self.sweeper = Sweeper(bot, self.wallets, self.sync_col)
 
         # FIX: indentación correcta — sin espacios fantasma antes del bloque
-        self.check_wax_deposits.start()
-        self.check_bnb_deposits.start()
-        self.check_polygon_deposits.start()
-        self.check_banano_deposits.start()
-        self.check_nano_deposits.start()
-        self.check_xrp_deposits.start()
-        self.check_stellar_deposits.start()
-        self.check_solana_deposits.start()
-        self.check_arbitrum_deposits.start()
-        self.check_optimism_deposits.start()
-        self.check_avalanche_deposits.start()
-        self.check_sonic_deposits.start()
-        self.check_lightning_deposits.start()
-        self.check_tron_deposits.start()
-        self.check_ton_deposits.start()
-        self.check_doge_deposits.start()
-        self.check_ltc_deposits.start()
-        self.check_base_deposits.start()
+        self.check_all_deposits.start()
         self.sweep_loop.start()
 
         bot.loop.create_task(self.load_all_metadata())
@@ -992,113 +524,72 @@ class Deposit(commands.Cog):
             except Exception as e:
                 log.error(f"Error loading metadata for {name}: {e}")
 
-    @tasks.loop(seconds=60)
-    async def check_wax_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['wax'].check_deposits()
+    # Cadena -> (clave del handler, nombres de token que la activan).
+    # Si no hay ningun token configurado con esos nombres, la cadena se salta.
+    DEPOSIT_CHAINS = [
+        ("wax", "wax", {"wax"}),
+        ("bnb", "bnb", {"bnb"}),
+        ("polygon", "polygon", {"polygon"}),
+        ("banano", "banano", {"banano"}),
+        ("nano", "nano", {"nano"}),
+        ("xrp", "xrp", {"xrp"}),
+        ("stellar", "stellar", {"stellar"}),
+        ("solana", "solana", {"solana"}),
+        ("arbitrum", "arbitrum", {"arbitrum", "arbitrum_one"}),
+        ("optimism", "optimism", {"optimism", "op"}),
+        ("avalanche", "avalanche", {"avalanche", "avax"}),
+        ("sonic", "sonic", {"sonic", "fantom"}),
+        ("lightning", "lightning", {"lightning", "btc", "ln"}),
+        ("tron", "tron", {"tron", "trx"}),
+        ("ton", "ton", {"ton", "toncoin"}),
+        ("doge", "doge", {"doge", "dogecoin"}),
+        ("ltc", "ltc", {"ltc", "litecoin"}),
+        ("base", "base", {"base"}),
+    ]
+    # Cadenas que comparten la misma direccion EVM (se les pasa la lista ya leida)
+    EVM_CHAINS = {"bnb", "polygon", "arbitrum", "optimism", "avalanche", "sonic", "base"}
 
     @tasks.loop(seconds=60)
-    async def check_bnb_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['bnb'].check_deposits()
+    async def check_all_deposits(self):
+        """Una sola pasada para todas las cadenas de deposito.
 
-    @tasks.loop(seconds=60)
-    async def check_polygon_deposits(self):
+        - Lee la lista de usuarios/address una sola vez (antes: una consulta
+          por cada una de las 16 cadenas).
+        - Comparte esa lista con los handlers EVM (misma direccion).
+        - Salta las cadenas sin tokens configurados.
+        """
         if not self.bot.is_ready():
             return
-        await self.handlers['polygon'].check_deposits()
 
-    @tasks.loop(seconds=60)
-    async def check_banano_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['banano'].check_deposits()
+        active = {t.get("blockchain") for t in self.bot.tokens}
+        loop = asyncio.get_event_loop()
+        evm_users = None
 
-    @tasks.loop(seconds=60)
-    async def check_nano_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['nano'].check_deposits()
+        for chain, key, token_names in self.DEPOSIT_CHAINS:
+            if not (token_names & active):
+                continue  # sin tokens configurados para esta cadena
+            try:
+                if chain in self.EVM_CHAINS:
+                    if evm_users is None:
+                        evm_users = await loop.run_in_executor(
+                            None,
+                            lambda: list(self.wallets.find(
+                                {"address": {"$exists": True, "$ne": ""}}
+                            )),
+                        )
+                    await self.handlers[key].check_deposits(users=evm_users)
+                else:
+                    await self.handlers[key].check_deposits()
 
-    @tasks.loop(seconds=60)
-    async def check_xrp_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['xrp'].check_deposits()
+                if chain == "polygon":
+                    await self.sweeper.sweep_all("polygon")
+            except Exception as e:
+                log.error(f"Deposit check failed for {chain}: {e}")
+            await asyncio.sleep(0.5)
 
-    @tasks.loop(seconds=60)
-    async def check_stellar_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['stellar'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_solana_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['solana'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_arbitrum_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['arbitrum'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_optimism_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['optimism'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_avalanche_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['avalanche'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_sonic_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['sonic'].check_deposits()
-
-    @tasks.loop(seconds=15)
-    async def check_lightning_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['lightning'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_tron_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['tron'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_ton_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['ton'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_doge_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['doge'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_ltc_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['ltc'].check_deposits()
-
-    @tasks.loop(seconds=60)
-    async def check_base_deposits(self):
-        if not self.bot.is_ready():
-            return
-        await self.handlers['base'].check_deposits()
+    @check_all_deposits.before_loop
+    async def before_check_all_deposits(self):
+        await self.bot.wait_until_ready()
 
     @tasks.loop(minutes=10)
     async def sweep_loop(self):
@@ -1114,73 +605,13 @@ class Deposit(commands.Cog):
         except Exception as e:
             log.error(f"Sweep loop error (EVM): {e}")
 
-        if not _banano_lock.locked():
-            async with _banano_lock:
-                try:
-                    loop = asyncio.get_event_loop()
-                    results = await loop.run_in_executor(
-                        None,
-                        lambda: sweep_banano_wallets(
-                            self.wallets, sync_col=self.sync_col,
-                            skip_deposit_detect=True,
-                        ),
-                    )
-                    swept = sum(1 for r in results if r.get("success"))
-                    if swept > 0:
-                        total = sum(r["amount"] for r in results if r.get("success"))
-                        log.info(f"Banano sweep: {swept} wallet(s) swept, {total:.4f} BAN consolidated")
-
-                    for r in results:
-                        uid = r.get("user_id")
-                        address = r.get("address", "")
-                        if r.get("success") and uid:
-                            sync_id = f"banano_{address}"
-                            await loop.run_in_executor(
-                                None,
-                                lambda sid=sync_id: self.sync_col.update_one(
-                                    {"_id": sid},
-                                    {"$set": {"bal": 0.0, "last_update": datetime.now(timezone.utc)}},
-                                    upsert=True,
-                                ),
-                            )
-                except Exception as e:
-                    log.error(f"Sweep loop error (Banano): {e}")
-        else:
-            log.debug("Banano sweep: skipping — check_deposits in progress")
-
-        if not _nano_lock.locked():
-            async with _nano_lock:
-                try:
-                    loop = asyncio.get_event_loop()
-                    results = await loop.run_in_executor(
-                        None,
-                        lambda: sweep_nano_wallets(
-                            self.wallets, sync_col=self.sync_col,
-                            skip_deposit_detect=True,
-                        ),
-                    )
-                    swept = sum(1 for r in results if r.get("success"))
-                    if swept > 0:
-                        total = sum(r["amount"] for r in results if r.get("success"))
-                        log.info(f"Nano sweep: {swept} wallet(s) swept, {total:.6f} NANO consolidated")
-
-                    for r in results:
-                        uid = r.get("user_id")
-                        address = r.get("address", "")
-                        if r.get("success") and uid:
-                            sync_id = f"nano_{address}"
-                            await loop.run_in_executor(
-                                None,
-                                lambda sid=sync_id: self.sync_col.update_one(
-                                    {"_id": sid},
-                                    {"$set": {"bal": 0.0, "last_update": datetime.now(timezone.utc)}},
-                                    upsert=True,
-                                ),
-                            )
-                except Exception as e:
-                    log.error(f"Sweep loop error (Nano): {e}")
-        else:
-            log.debug("Nano sweep: skipping — check_deposits in progress")
+        # These handlers own receive -> credit -> notify -> sweep under their
+        # network locks. Never sweep independently or reset their watermarks here.
+        for network in ("banano", "nano"):
+            try:
+                await self.handlers[network].check_deposits()
+            except Exception as e:
+                log.error(f"Deposit/sweep loop error ({network}): {e}")
 
         try:
             loop = asyncio.get_event_loop()
@@ -1199,56 +630,27 @@ class Deposit(commands.Cog):
     @commands.hybrid_command(name="deposit", description="Get your deposit address")
     async def deposit(self, ctx: commands.Context, token: str = None):
         """Main deposit command - shows usage if no token provided"""
+        if ctx.interaction:
+            await ctx.defer(ephemeral=True)
         if not token:
-            embed = discord.Embed(
-                title="📥 Deposit Center",
-                description="To get deposit instructions, use the command with a token symbol.",
-                color=0x5865F2,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.add_field(
-                name="📝 Usage",
-                value="`/deposit <TOKEN>` or `,deposit <TOKEN>`",
-                inline=False
-            )
-            embed.add_field(
-                name="💡 Examples",
-                value=(
-                    "• `/deposit WAX` — WAX Network tokens\n"
-                    "• `/deposit BNB` — BNB Smart Chain tokens\n"
-                    "• `/deposit MATIC` — Polygon Network tokens"
-                ),
-                inline=False
-            )
-
-            supported_tokens = list(set(t['symbol'] for t in self.bot.tokens))
-            if supported_tokens:
-                supported_tokens.sort()
-                tokens_display = " • ".join(supported_tokens[:20])
-                if len(supported_tokens) > 20:
-                    tokens_display += f" • ...and {len(supported_tokens) - 20} more"
-                embed.add_field(
-                    name="🪙 Supported Tokens",
-                    value=tokens_display,
-                    inline=False
-                )
-
-            embed.add_field(
-                name="❓ Need Help?",
-                value="Use `/help deposit` for detailed instructions.",
-                inline=False
-            )
-
-            embed.set_author(
-                name=f"{self.bot.user.display_name} Deposit Center",
-                icon_url=self.bot.user.avatar.url if self.bot.user.avatar else None
-            )
-            embed.set_footer(text="DTEMPEST Wallet System")
-            await ctx.send(embed=embed, ephemeral=True)
+            prefix = ctx.clean_prefix if ctx.interaction is None else getattr(self.bot, '_prefix_cache', {}).get(str(ctx.guild.id) if ctx.guild else '', '.')
+            embed = build_overview(self.bot, self.bot.tokens, prefix)
+            await send_deposit_card(ctx, embed)
             return
 
-        token = token.upper()
-        token_info = next((t for t in self.bot.tokens if t['symbol'] == token), None)
+        token = token.strip().upper()
+        if token in ("POL", "MATIC"):
+            token_info = next((t for t in self.bot.tokens
+                               if t.get('blockchain', '').lower() == 'polygon'
+                               and t.get('symbol', '').upper() in ("POL", "MATIC")
+                               and not t.get('contract')), None)
+            if token_info:
+                # Use the configured symbol for buttons and balance lookups.
+                token = token_info['symbol']
+        else:
+            token_info = None
+        if not token_info:
+            token_info = next((t for t in self.bot.tokens if t['symbol'] == token), None)
 
         if not token_info:
             await ctx.send(
@@ -1277,157 +679,11 @@ class Deposit(commands.Cog):
             return
 
         embed = self._build_deposit_embed(blockchain, token, address, extra, token_info)
-        view = DepositButtonsView(ctx.author, blockchain, token, address, extra)
-        await ctx.send(embed=embed, view=view, ephemeral=True)
+        view = DepositButtonsView(ctx.author, blockchain, token, address, extra, bot=self.bot)
+        await send_deposit_card(ctx, embed, view)
 
     def _build_deposit_embed(self, blockchain: str, token: str, address: str, extra: str, token_info: dict) -> discord.Embed:
-        """Construye embed principal de deposito"""
-
-        if blockchain == 'wax':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — WAX Network",
-                color=0xFFA500,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.set_thumbnail(url="https://i.ibb.co/wN0ZLPf/wax-logo.png")
-            embed.add_field(name="📍 Destination Account", value=f"```fix\n{address}\n```", inline=True)
-            embed.add_field(name="📝 Memo (REQUIRED)", value=f"```fix\n{extra}\n```", inline=True)
-            embed.add_field(name="🌐 Network", value="**WAX Mainnet**", inline=False)
-            embed.set_footer(
-                text="⏱️ Deposits credited within 1-2 minutes • Use buttons below for more info",
-                icon_url="https://i.ibb.co/6Z7NvTB/756444771624445324-removebg-preview.png"
-            )
-
-        elif blockchain == 'bnb':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — BNB Smart Chain",
-                color=0xF0B90B,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.set_thumbnail(url="https://i.ibb.co/G7Q4n0M/bnb-logo.png")
-            embed.add_field(name="📍 Your Deposit Address", value=f"```fix\n{address}\n```", inline=False)
-            embed.add_field(name="🌐 Network", value="**BNB Smart Chain (BEP20)**", inline=True)
-            embed.add_field(name="🔢 Chain ID", value="**56**", inline=True)
-            embed.set_footer(
-                text="⏱️ Deposits credited after 12 confirmations • Use buttons below for more info",
-                icon_url="https://i.ibb.co/6Z7NvTB/756444771624445324-removebg-preview.png"
-            )
-
-        elif blockchain == 'polygon':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — Polygon Network",
-                color=0x8247E5,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.set_thumbnail(url="https://i.ibb.co/QKqYQ7c/polygon-logo.png")
-            embed.add_field(name="📍 Your Deposit Address", value=f"```fix\n{address}\n```", inline=False)
-            embed.add_field(name="🌐 Network", value="**Polygon (MATIC/ERC20)**", inline=True)
-            embed.add_field(name="🔢 Chain ID", value="**137**", inline=True)
-            embed.set_footer(
-                text="⏱️ Deposits credited after 128 confirmations • Use buttons below for more info",
-                icon_url="https://i.ibb.co/6Z7NvTB/756444771624445324-removebg-preview.png"
-            )
-
-        elif blockchain == 'banano':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — Banano Network",
-                color=0xFBD832,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.set_thumbnail(url="https://i.ibb.co/bJqnB9d/banano-logo.png")
-            # FIX: backticks correctos — era "`ix\n...\n`" (roto), ahora es ```fix\n...\n```
-            embed.add_field(name="📍 Your Banano Address", value=f"```fix\n{address}\n```", inline=False)
-            embed.add_field(name="🌐 Network", value="**Banano (BAN)**", inline=True)
-            embed.add_field(name="⚡ Fees", value="**Feeless**", inline=True)
-            embed.set_footer(
-                text="⏱️ Deposits auto-detected every 60s • Use buttons below for more info",
-                icon_url="https://i.ibb.co/6Z7NvTB/756444771624445324-removebg-preview.png"
-            )
-
-        elif blockchain == 'nano':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — Nano Network",
-                color=0x209CE9,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.set_thumbnail(url="https://i.ibb.co/0jJqXQr/nano-logo.png")
-            embed.add_field(name="📍 Your Nano Address", value=f"```fix\n{address}\n```", inline=False)
-            embed.add_field(name="🌐 Network", value="**Nano (XNO)**", inline=True)
-            embed.add_field(name="⚡ Fees", value="**Feeless**", inline=True)
-            embed.set_footer(
-                text="⏱️ Deposits auto-detected every 60s • Use buttons below for more info",
-                icon_url="https://i.ibb.co/6Z7NvTB/756444771624445324-removebg-preview.png"
-            )
-
-        elif blockchain == 'xrp':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — XRP Ledger",
-                color=0x000000,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.add_field(name="📍 Destination Address", value=f"```fix\n{address}\n```", inline=True)
-            embed.add_field(name="📝 Destination Tag (REQUIRED)", value=f"```fix\n{extra}\n```", inline=True)
-            embed.add_field(name="🌐 Network", value="**XRP Ledger**", inline=False)
-            embed.add_field(
-                name="🚨 CRITICAL",
-                value="This address is shared by all users. **Without the destination tag your deposit cannot be credited to you.**",
-                inline=False
-            )
-            embed.set_footer(text="⏱️ Deposits auto-detected every 60s")
-
-        elif blockchain == 'stellar':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — Stellar Network",
-                color=0x08B5E5,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.add_field(name="📍 Destination Address", value=f"```fix\n{address}\n```", inline=True)
-            embed.add_field(name="📝 Memo ID (REQUIRED)", value=f"```fix\n{extra}\n```", inline=True)
-            embed.add_field(name="🌐 Network", value="**Stellar**", inline=False)
-            embed.add_field(
-                name="🚨 CRITICAL",
-                value="This address is shared by all users. **Without the memo ID your deposit cannot be credited to you.**",
-                inline=False
-            )
-            embed.set_footer(text="⏱️ Deposits auto-detected every 60s")
-
-        elif blockchain == 'solana':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — Solana Network",
-                color=0x9945FF,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.add_field(name="📍 Your Solana Address", value=f"```fix\n{address}\n```", inline=False)
-            embed.add_field(name="🌐 Network", value="**Solana**", inline=True)
-            embed.set_footer(text="⏱️ Deposits auto-detected every 60s")
-
-        elif blockchain == 'ltc':
-            embed = discord.Embed(
-                title=f"📥 Deposit {token} — Litecoin Network",
-                color=0x345D9D,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.add_field(name="📍 Your Litecoin Address", value=f"```fix\n{address}\n```", inline=False)
-            embed.add_field(name="🌐 Network", value="**Litecoin (LTC)**", inline=True)
-            embed.add_field(name="⛏️ Fees", value="Network fee applies — paid by us on sweep", inline=True)
-            embed.set_footer(text="⏱️ Deposits credited after 1 confirmation, checked every 60s")
-
-        else:
-            embed = discord.Embed(
-                title=f"📥 Deposit {token}",
-                description=f"**Network:** {blockchain.upper()}",
-                color=0x00FF00,
-                timestamp=datetime.now(timezone.utc)
-            )
-            embed.add_field(name="Address", value=f"```fix\n{address}\n```", inline=False)
-            embed.set_footer(text="Use buttons below for more info")
-
-        embed.set_author(
-            name=f"{self.bot.user.display_name} Deposit Center",
-            icon_url=self.bot.user.avatar.url if self.bot.user.avatar else None
-        )
-
-        return embed
+        return build_deposit_embed(self.bot, blockchain, token, address, extra)
 
 
 async def setup(bot):

@@ -1,8 +1,10 @@
 import os
 import asyncio
 import logging
+from decimal import Decimal, localcontext
 import discord
 from web3 import Web3
+from web3.middleware import geth_poa_middleware
 from datetime import datetime, timezone
 from tools.evm_helper import get_main_wallet_address, get_user_private_key
 from price import get_token_price
@@ -43,13 +45,17 @@ SONIC_RPC = os.getenv("SONIC_RPC_URL", "https://rpc.soniclabs.com")
 
 ERC20_ABI = '[{"constant":false,"inputs":[{"name":"_to","type":"address"},{"name":"_value","type":"uint256"}],"name":"transfer","outputs":[{"name":"","type":"bool"}],"type":"function"},{"constant":true,"inputs":[{"name":"_owner","type":"address"}],"name":"balanceOf","outputs":[{"name":"balance","type":"uint256"}],"type":"function"}]'
 
+# Shared by Sweeper instances in this process; Mongo CAS is the durable lock.
+_polygon_locks = {}
+
 
 class Sweeper:
     def __init__(self, bot, wallets_collection, sync_col):
         self.bot = bot
         self.wallets = wallets_collection
         self.sync_col = sync_col
-        self.w3_polygon = Web3(Web3.HTTPProvider(POLYGON_RPC))
+        self.w3_polygon = Web3(Web3.HTTPProvider(POLYGON_RPC, request_kwargs={"timeout": 30}))
+        self.w3_polygon.middleware_onion.inject(geth_poa_middleware, layer=0)
         self.w3_bsc = Web3(Web3.HTTPProvider(BSC_RPC))
         self.w3_arbitrum = Web3(Web3.HTTPProvider(ARBITRUM_RPC))
         self.w3_optimism = Web3(Web3.HTTPProvider(OPTIMISM_RPC))
@@ -111,6 +117,8 @@ class Sweeper:
             log.warning(f"Could not send sweep log to channel: {e}")
 
     async def sweep_all(self, blockchain="polygon"):
+        if blockchain.lower() == "polygon":
+            return await self._sweep_polygon()
         if not self.bot.is_ready():
             return 0
 
@@ -337,3 +345,163 @@ class Sweeper:
 
         log.info(f"Sweep {blockchain} complete: {swept_count} transfer(s) to hot wallet")
         return swept_count
+
+    async def _sweep_polygon(self):
+        """Native-only post-credit sweep. Never changes credit or scan ledgers.
+
+        A persisted signed pending is never rebroadcast automatically, including
+        a crash between claim and send. Unknown outcomes require reconciliation.
+        ERC20 funds stay put, with native gas reserved even before token credit.
+        """
+        if not self.bot.is_ready():
+            return 0
+        loop = asyncio.get_running_loop()
+
+        async def io(call):
+            return await loop.run_in_executor(None, call)
+
+        hot = get_main_wallet_address()
+        if not hot:
+            return 0
+        hot = Web3.to_checksum_address(hot)
+        w3 = self.w3_polygon
+        users = await io(lambda: list(self.wallets.find({
+            "address": {"$exists": True, "$ne": ""},
+        })))
+        # Historical duplicate documents must not independently sweep one key.
+        addresses = [u["address"].lower() for u in users]
+        count = 0
+        for wallet in users:
+            addr = wallet["address"].lower()
+            if (addr == hot.lower() or wallet.get("user_id") in (None, "bot")
+                    or wallet.get("evm_seed_index") == 0
+                    or addresses.count(addr) != 1):
+                continue
+            lock = _polygon_locks.setdefault(addr, asyncio.Lock())
+            if lock.locked():
+                continue
+            async with lock:
+                try:
+                    wallet = await io(lambda: self.wallets.find_one({"_id": wallet["_id"]}))
+                    if not wallet or wallet.get("address", "").lower() != addr:
+                        continue
+                    path = f"polygon_sweep.{addr}"
+                    old = wallet.get("polygon_sweep", {}).get(addr)
+                    state = dict(old or {})
+                    query = {"_id": wallet["_id"], "address": wallet["address"],
+                             path: old if old is not None else {"$exists": False}}
+                    pending = state.get("pending")
+                    if pending:
+                        # Receipt lookup errors/timeouts leave the signed claim intact.
+                        receipt = await io(lambda: w3.eth.get_transaction_receipt(pending["tx_hash"]))
+                        if not receipt or receipt.get("status") not in (0, 1):
+                            continue
+                        if Web3.to_hex(receipt["transactionHash"]).lower() != pending["tx_hash"].lower():
+                            raise ValueError("Receipt does not match pending sweep")
+                        gas_used = int(receipt["gasUsed"])
+                        gas_price = int(receipt["effectiveGasPrice"])
+                        if not (0 <= gas_used <= pending["gas"]
+                                and 0 <= gas_price <= pending["gas_price"]):
+                            raise ValueError("Receipt fee exceeds signed sweep budget")
+                        fee = gas_used * gas_price
+                        success = receipt["status"] == 1
+                        if success:
+                            state["consumed_raw"] = str(int(state.get("consumed_raw", "0"))
+                                                        + int(pending["value_raw"]) + fee)
+                        else:
+                            # Reverts consume no transferred credit, but their gas
+                            # must not allow a later sweep to spend uncredited POL.
+                            state["failed_fee_raw"] = str(int(state.get("failed_fee_raw", "0")) + fee)
+                        state["pending"] = None
+                        state["last_receipt"] = {"tx_hash": pending["tx_hash"],
+                                                 "status": receipt["status"], "fee_raw": str(fee)}
+                        result = await io(lambda: self.wallets.update_one(query, {"$set": {path: state}}))
+                        if result.modified_count and success:
+                            count += 1
+                            await self._log_sweep("polygon", "POL", int(pending["value_raw"]) / 10**18,
+                                                  addr, pending["tx_hash"])
+                        continue
+
+                    credits = wallet.get("polygon_credited", {}).get(addr, {})
+                    total = 0
+                    for entry in credits.get("native", {}).values():
+                        if "raw" in entry:
+                            raw = Decimal(str(entry["raw"]))
+                        else:
+                            precision = int(entry["precision"])
+                            if precision != 18:
+                                raise ValueError("Invalid native credit precision")
+                            with localcontext() as ctx:
+                                ctx.prec = 100
+                                raw = Decimal(str(entry["amount"])) * Decimal(10)**precision
+                        if not raw.is_finite() or raw < 0:
+                            raise ValueError("Invalid native credit amount")
+                        if "raw" in entry and raw != raw.to_integral_value():
+                            raise ValueError("Native raw credit must be an integer")
+                        # Legacy float amounts are rounded down, never up.
+                        total += int(raw)
+                    consumed = int(state.get("consumed_raw", "0"))
+                    failed_fee = int(state.get("failed_fee_raw", "0"))
+                    if consumed < 0 or failed_fee < 0:
+                        raise ValueError("Invalid sweep debit")
+                    available = total - consumed - failed_fee
+                    if available <= 0:
+                        continue
+                    checksum = Web3.to_checksum_address(addr)
+                    gas_price = int(await io(lambda: w3.eth.gas_price))
+                    if gas_price <= 0:
+                        continue
+                    balance = int(await io(lambda: w3.eth.get_balance(checksum, "pending")))
+                    contracts = {t["contract"].lower() for t in self.bot.tokens
+                                 if t.get("blockchain") == "polygon" and t.get("contract")}
+                    contracts.update(asset for asset in credits if asset != "native")
+                    reserve = 0
+                    for asset in sorted(contracts):
+                        contract = w3.eth.contract(address=Web3.to_checksum_address(asset), abi=ERC20_ABI)
+                        token_balance = int(await io(lambda: contract.functions.balanceOf(checksum).call(
+                            block_identifier="pending")))
+                        if token_balance > 0:
+                            transfer = contract.functions.transfer(hot, token_balance)
+                            estimate = int(await io(lambda: transfer.estimate_gas(
+                                {"from": checksum, "gasPrice": gas_price}, block_identifier="pending")))
+                            reserve += max(100000, estimate * 2) * gas_price
+                    budget = min(available, max(0, balance - reserve))
+                    if budget <= 21000 * gas_price:
+                        continue
+                    # Estimate against the actual destination (which may be a contract).
+                    gas = max(21000, int(await io(lambda: w3.eth.estimate_gas({
+                        "from": checksum, "to": hot, "value": budget - 21000 * gas_price,
+                        "gasPrice": gas_price}, "pending"))))
+                    value = budget - gas * gas_price
+                    if value <= 0:
+                        continue
+                    nonce = int(await io(lambda: w3.eth.get_transaction_count(checksum, "pending")))
+                    latest_nonce = int(await io(lambda: w3.eth.get_transaction_count(checksum, "latest")))
+                    if nonce != latest_nonce:
+                        # Another signer/unknown pending transaction owns the nonce.
+                        continue
+                    private_key = get_user_private_key(self.wallets, wallet["user_id"])
+                    if not private_key or w3.eth.account.from_key(private_key).address.lower() != addr:
+                        continue
+                    tx = {"nonce": nonce, "to": hot, "value": value, "gas": gas,
+                          "gasPrice": gas_price, "chainId": 137}
+                    signed = w3.eth.account.sign_transaction(tx, private_key)
+                    raw_tx = self._get_raw_tx(signed)
+                    tx_hash = Web3.to_hex(Web3.keccak(raw_tx))
+                    state["pending"] = {"asset": "native", "tx_hash": tx_hash,
+                                        "raw_tx": Web3.to_hex(raw_tx), "value_raw": str(value),
+                                        "budget_raw": str(budget), "nonce": nonce, "gas": gas,
+                                        "gas_price": gas_price, "to": hot,
+                                        "created_at": datetime.now(timezone.utc)}
+                    result = await io(lambda: self.wallets.update_one(query, {"$set": {path: state}}))
+                    if not result.modified_count:
+                        continue
+                    # Do not clear pending on *any* send error, including ambiguous nonce errors.
+                    sent = await io(lambda: w3.eth.send_raw_transaction(raw_tx))
+                    if Web3.to_hex(sent).lower() != tx_hash.lower():
+                        raise ValueError("RPC returned a different sweep hash")
+                    log.info("Polygon sweep submitted: %.8f POL from %s to %s (TX %s)",
+                             value / 10**18, addr, hot, tx_hash)
+                except Exception as exc:
+                    log.warning("Polygon sweep held for %s: %s", addr, exc)
+        return count

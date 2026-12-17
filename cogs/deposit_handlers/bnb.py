@@ -34,7 +34,7 @@ class BnbDeposit(BaseDeposit):
             self.processed_txs.add(tx.get("txid", ""))
         log.info(f"Loaded {len(self.processed_txs)} processed BNB TXs")
     
-    async def check_deposits(self):
+    async def check_deposits(self, users=None):
         """Loop principal para detectar depositos BNB"""
         if not self.bot.is_ready():
             return
@@ -42,15 +42,16 @@ class BnbDeposit(BaseDeposit):
         loop = asyncio.get_event_loop()
         
         # Obtener usuarios con direccion EVM
-        users = await loop.run_in_executor(
-            None,
-            lambda: list(self.wallets.find({"address": {"$exists": True, "$ne": ""}}))
-        )
+        if users is None:
+            users = await loop.run_in_executor(
+                None,
+                lambda: list(self.wallets.find({"address": {"$exists": True, "$ne": ""}}))
+            )
         
         if not users:
             return
         
-        log.info(f"BNB: Checking {len(users)} address(es) for new deposits...")
+        log.debug(f"BNB: Checking {len(users)} address(es) for new deposits...")
         
         # Obtener tokens BNB configurados
         bnb_tokens = [t for t in self.bot.tokens if t.get('blockchain') == 'bnb']

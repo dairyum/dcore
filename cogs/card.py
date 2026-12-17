@@ -20,7 +20,7 @@ class CardCog(commands.Cog):
         self.bot = bot
         self.wallets_collection = bot.wallets_collection
 
-    @commands.hybrid_command(name="card", description="Generate your DTEMPEST ID Card.", aliases=["idcard", "id"])
+    @commands.command(name="card", description="Generate your DTEMPEST ID Card.", aliases=["idcard", "id"])
     async def card(self, ctx: commands.Context):
         await ctx.defer(ephemeral=True)
         user_id = str(ctx.author.id)
@@ -47,7 +47,7 @@ class CardCog(commands.Cog):
             timestamp=datetime.now(timezone.utc)
         )
         card_embed.set_image(url="attachment://dtempest_card.png")
-        await ctx.followup.send(embed=card_embed, file=card_file)
+        await ctx.send(embed=card_embed, file=card_file)
 
 
 async def setup(bot):

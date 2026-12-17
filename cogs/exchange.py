@@ -54,9 +54,7 @@ class Exchange(commands.Cog):
         symbol = symbol.upper()
         return next((t for t in self.tokens if t['symbol'].upper() == symbol), None)
 
-    # Named /exchange, not /convert — cogs/devtools/convert.py already owns
-    # /convert for data-format conversions (JSON/YAML/color/etc), and Discord
-    # won't allow two top-level commands with the same name.
+    # /exchange is the public converter for supported tokens and currencies.
     @commands.hybrid_command(name="exchange", description="Convert between tokens and/or real-world currencies (USD, EUR, local currencies...)")
     @app_commands.describe(
         amount="Amount to convert",

@@ -7,14 +7,15 @@ import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tools.embeds import ECONOMY_COLOR, FOOTER_TEXT, FOOTER_ICON, WALLET_URL
 
-SERVERS_PER_PAGE = 4
+SERVERS_PER_PAGE = 5
 
 EARN_SERVERS = [
     {"name": "NOVOPANGEA", "invite": "https://discord.gg/novopangea", "token": "NOVO"},
     {"name": "CHILLNET", "invite": "https://discord.gg/6pnfyK5T22", "token": "SHIT"},
     {"name": "GENIES LOUNGE", "invite": "https://discord.gg/kn2PygXB8T", "token": "BGT"},
+    {"name": "GetRight Games", "invite": "https://discord.gg/5FXYddgPpg", "token": "NKFE"},
+    {"name": "Vmax Cats", "invite": "https://discord.gg/bd9jBqPhGK", "token": "KIJO"},
     {"name": "AGARWOODS", "invite": "https://discord.gg/zfbRv6u99Z", "token": "AGAR"},
-    {"name": "YELLOWSTONE FRONTIERS", "invite": "https://discord.gg/J5FUSvAwVd", "token": "RANDOM"},
 ]
 
 TOKEN_DEFAULTS = {
@@ -22,7 +23,7 @@ TOKEN_DEFAULTS = {
     "SHIT": {"emoji": "💚", "name": "ShitCoin"},
     "BGT":  {"emoji": "🧞", "name": "BGT Token"},
     "AGAR": {"emoji": "🌿", "name": "Agar"},
-    "RANDOM": {"emoji": "🎲", "name": "Random Tokens"},
+    "KIJO": {"emoji": "<:kijo:1564402035833704539>", "name": "KIJO"},
 }
 
 
@@ -67,7 +68,7 @@ class EarnsPaginationView(View):
             None
         )
         default = TOKEN_DEFAULTS.get(symbol.upper(), {})
-        emoji = (db_token.get('emoji') if db_token else None) or default.get('emoji', '🪙')
+        emoji = (default.get('emoji') if symbol.upper() == 'KIJO' else None) or (db_token.get('emoji') if db_token else None) or default.get('emoji', '🪙')
         name = (db_token.get('name') if db_token else None) or default.get('name', symbol)
         blockchain = db_token.get('blockchain') if db_token else None
         return emoji, name, blockchain
@@ -138,7 +139,7 @@ class Earns(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.hybrid_command(name="earns", description="View servers where you can earn tokens")
+    @commands.command(name="earns", description="View servers where you can earn tokens")
     async def earns(self, ctx: commands.Context):
         view = EarnsPaginationView(ctx, EARN_SERVERS, self.bot)
         await ctx.send(embed=view.get_embed_for_page(0), view=view)

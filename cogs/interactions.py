@@ -5,7 +5,6 @@ from typing import Optional
 
 import aiohttp
 import discord
-from discord import app_commands
 from discord.ext import commands
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -128,22 +127,19 @@ class Interactions(commands.Cog):
         )
         if gif:
             embed.set_image(url=gif)
-        embed.set_footer(text=f"Command: /{action}")
+        embed.set_footer(text=f"Command: {ctx.clean_prefix}{action}")
 
         await ctx.send(embed=embed)
 
-    @commands.hybrid_command(name="hug", description="🤗 Give someone a warm hug")
-    @app_commands.describe(user="Who do you want to hug?")
+    @commands.command(name="hug", description="🤗 Give someone a warm hug")
     async def hug(self, ctx: commands.Context, user: Optional[discord.Member] = None):
         await self._interact(ctx, "hug", user)
 
-    @commands.hybrid_command(name="pet", description="🐾 Pet someone gently")
-    @app_commands.describe(user="Who do you want to pet?")
+    @commands.command(name="pet", description="🐾 Pet someone gently")
     async def pet(self, ctx: commands.Context, user: Optional[discord.Member] = None):
         await self._interact(ctx, "pet", user)
 
-    @commands.hybrid_command(name="kiss", description="💋 Send a kiss to someone")
-    @app_commands.describe(user="Who do you want to kiss?")
+    @commands.command(name="kiss", description="💋 Send a kiss to someone")
     async def kiss(self, ctx: commands.Context, user: Optional[discord.Member] = None):
         await self._interact(ctx, "kiss", user)
 

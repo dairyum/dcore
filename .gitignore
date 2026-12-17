@@ -7,6 +7,8 @@ dashboard/.env
 node_modules/
 dashboard/node_modules/
 dashboard/dist/
+dashboard/.live-build-*/
+.dcore-live/
 
 # Python
 __pycache__/

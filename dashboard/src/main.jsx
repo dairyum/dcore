@@ -1,5 +1,6 @@
-import React from 'react'
+import React, { lazy, Suspense } from 'react'
 import ReactDOM from 'react-dom/client'
+import { watchBuild } from './liveUpdate'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { AuthProvider } from './hooks/AuthContext'
 import { Web3WalletProvider } from './hooks/useWeb3Wallet'
@@ -9,24 +10,33 @@ import Commands from './pages/Commands'
 import Docs from './pages/Docs'
 import Changelog from './pages/Changelog'
 import Scammers from './pages/Scammers'
-import Mining from './pages/Mining'
 import Leaderboards from './pages/Leaderboards'
 import Support from './pages/Support'
+import Status from './pages/Status'
+import StatusWidget from './pages/StatusWidget'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
-import Explore from './pages/Explore'
 import Verify from './pages/Verify'
 import EmbedBuilder from './pages/EmbedBuilder'
 import ServerSettings from './pages/ServerSettings'
 import NFTs from './pages/NFTs'
+import CreatorProfile from './pages/CreatorProfile'
 import Admin from './pages/Admin'
 import Legal from './pages/Legal'
 import Terms from './pages/Terms'
 import Privacy from './pages/Privacy'
 import NotFound from './pages/NotFound'
+import OBSOverlay from './pages/OBSOverlay'
+import TelegramWallet from './pages/TelegramWallet'
+import CinemaRoom from './pages/CinemaRoom'
 import './styles.css'
 import './theme-v3.css'
 import './theme-v4.css'
+import './workspace-nav.css'
+
+const Mining = lazy(() => import('./pages/Mining'))
+
+watchBuild()
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
@@ -34,27 +44,30 @@ ReactDOM.createRoot(document.getElementById('root')).render(
       <AuthProvider>
         <Web3WalletProvider>
           <Routes>
+            <Route path="/overlay/tips" element={<OBSOverlay />} />
+            <Route path="/telegram" element={<TelegramWallet />} />
+            <Route path="/cinema/:guildId" element={<CinemaRoom />} />
+            <Route path="/status/widget" element={<StatusWidget />} />
             <Route element={<Layout />}>
               <Route path="/" element={<Home />} />
               <Route path="/commands" element={<Commands />} />
               <Route path="/docs" element={<Docs />} />
               <Route path="/changelog" element={<Changelog />} />
               <Route path="/scammers" element={<Scammers />} />
-              <Route path="/mining" element={<Mining />} />
+              <Route path="/mining" element={<Suspense fallback={<p role="status">Loading mining…</p>}><Mining /></Suspense>} />
               <Route path="/leaderboards" element={<Leaderboards />} />
               <Route path="/support" element={<Support />} />
+              <Route path="/status" element={<Status />} />
               <Route path="/login" element={<Login />} />
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/embed-builder" element={<EmbedBuilder />} />
               <Route path="/server-settings" element={<ServerSettings />} />
               <Route path="/nfts" element={<NFTs />} />
+              <Route path="/creators/:creatorId" element={<CreatorProfile />} />
               <Route path="/admin" element={<Admin />} />
               <Route path="/legal" element={<Legal />} />
               <Route path="/terms" element={<Terms />} />
               <Route path="/privacy" element={<Privacy />} />
-              <Route path="/explore" element={<Explore />} />
-              <Route path="/explore/tx/:txHash" element={<Explore />} />
-              <Route path="/explore/block/:blockNumber" element={<Explore />} />
               <Route path="*" element={<NotFound />} />
             </Route>
             <Route path="/verify" element={<Verify />} />

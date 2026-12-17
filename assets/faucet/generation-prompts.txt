@@ -1,0 +1,21 @@
+DCORE FAUCET ARTWORK
+Mode: built-in image_gen. Identity references: dashboard/public/hero_clean.png and dashboard/public/logo.png.
+Original outputs: assets/faucet/source/.
+Production background: assets/faucet/reward-background.jpg.
+Production 128px icons: assets/help/emojis/dcore_faucet_balance.png, dcore_faucet_claim.png, dcore_faucet_dashboard.png.
+The running bot renders real reward values over the background with tools/faucet_card_gen.py.
+
+BACKGROUND PROMPT
+Create a lavish premium sci-fi gaming reward-card BACKGROUND for DCORE's Discord faucet. Panoramic aspect ratio 2.5:1. The reference images establish the exact mascot identity: pointed tall helmet fins, glowing cyan almond eyes, purple-black armored robot, cyan D chest medallion. RIGHT 35 percent: the mascot waist-up proudly presenting a hovering luminous cyan and gold coin above an opened futuristic reward chest, small floating coins and violet energy trails, intricate polished armor, luxurious stylized 3D illustration. LEFT 60 percent MUST remain very dark midnight navy, calm and mostly empty to overlay dynamic reward text later. Across the edges only: intricate thin neon cyan and violet HUD frame with angular corner brackets, understated tech patterns and a few luminous star speckles. Brightest details stay on the right. Rich depth, premium game loot reveal, energetic and substantial rather than minimalist. Full-bleed rectangular artwork, no surrounding mockup. NO text, NO numbers, NO captions, NO logos other than the D on the mascot chest, NO watermarks. Preserve exact reference mascot face and colors.
+
+ICON PROMPT TEMPLATE (one image_gen call for each icon)
+Create one square custom Discord button emoji: {subject}. Reference image is only a material/color/brand reference, do not draw the mascot face. Style: premium stylized 3D gaming inventory icon, thick bold readable silhouette, glossy violet metal facets, strong cyan highlights and gold accents matching DCORE's armored robot. Icon fills 88 percent of canvas, centered, isolated, actual transparent alpha background. Readable at 24 pixels: very few large shapes, clear separation, no tiny details. No frame, no hexagon, no text or captions, no background glow outside the silhouette, no watermark. Slight 3/4 perspective and dramatic studio lighting. This is the {key} button icon.
+
+key: balance
+subject: a compact futuristic PURPLE METALLIC WALLET with a bright cyan clasp and a single gold coin with a cyan D emblem protruding from the top
+
+key: claim
+subject: an OPEN FUTURISTIC TREASURE CHEST in purple-black metallic armor, cyan luminous trim, overflowing with a few large gold coins, one cyan glowing D medallion on the chest front
+
+key: dashboard
+subject: a purple-black FUTURISTIC HOLOGRAPHIC MONITOR, bright cyan screen displaying three rising neon bars and one thick upward arrow, compact armored stand

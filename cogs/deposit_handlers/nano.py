@@ -57,7 +57,7 @@ class NanoDeposit(BaseDeposit):
         if not users:
             return
 
-        log.info(f"Nano: Checking {len(users)} address(es) for deposits...")
+        log.debug(f"Nano: Checking {len(users)} address(es) for deposits...")
 
         for user_doc in users:
             uid = user_doc.get("user_id")
@@ -74,6 +74,17 @@ class NanoDeposit(BaseDeposit):
             await asyncio.sleep(0.5)
 
     async def _check_and_sweep_user(self, loop, uid, address, user_doc):
+        sync_id = f"nano_{address}"
+        event_field = "nano_deposit_event"
+        # Credit and this recovery event are one atomic wallet update.
+        fresh_doc = await self.get_user_wallet(uid)
+        event = fresh_doc.get(event_field) if fresh_doc else None
+        if event:
+            await self._finish_deposit(loop, uid, address, sync_id, event_field, event)
+            return
+        sync_doc = await loop.run_in_executor(
+            None, lambda: self.sync_col.find_one({"_id": sync_id})
+        ) or {}
         _, wallet_inst = await loop.run_in_executor(
             None, lambda: get_user_wallet_instance(self.wallets, uid)
         )
@@ -86,60 +97,51 @@ class NanoDeposit(BaseDeposit):
 
         current_bal = await loop.run_in_executor(None, check_balance, address)
 
-        sync_id = f"nano_{address}"
-        sync_doc = await loop.run_in_executor(
-            None, lambda: self.sync_col.find_one({"_id": sync_id})
-        )
-        last_bal = sync_doc.get("bal", 0.0) if sync_doc else 0.0
+        last_bal = sync_doc.get("observed_bal", sync_doc.get("bal", 0.0))
 
         # Primary signal: the amount actually pulled in by receive_pending() this
         # cycle — computed from each pending block's own amount, so it can't be
         # missed by a balance read that hasn't caught up with the receive yet.
         # Fallback: any balance increase not explained by that receive (e.g. the
         # bot restarted mid-cycle and current_bal is already ahead of sync).
-        amount = round(received_amount, 6) if received_amount > 0 else 0.0
-        unexplained_gap = round(current_bal - last_bal - amount, 6)
-        if unexplained_gap > 0.000001:
-            amount = round(amount + unexplained_gap, 6)
+        from decimal import Decimal, ROUND_DOWN
+        amount = float(Decimal(str(max(0, received_amount))).quantize(Decimal("0.000001"), rounding=ROUND_DOWN))
+        # After a sweep, an old balance must not appear to be another deposit.
+        # Use one account_info snapshot, and verify its frontier follows our send.
+        if sync_doc.get("sweep_inflight"):
+            # Keep receiving new deposits, but an ambiguous prior send cannot
+            # authorize balance-difference recovery or another sweep.
+            current_bal = last_bal
+        elif sync_doc.get("last_sweep_hash"):
+            def confirmed_snapshot():
+                info = wallet_inst.get_account_info()
+                sweep = wallet_inst.rpc.get_block_info(sync_doc["last_sweep_hash"])
+                frontier = wallet_inst.rpc.get_block_info(info["frontier"])
+                if (sweep.get("block_account") != address or frontier.get("block_account") != address
+                        or int(frontier["height"]) < int(sweep["height"])):
+                    raise ValueError("Snapshot does not follow last sweep")
+                from nanohakase.util import raw_to_whole
+                return float(raw_to_whole(int(info["balance"]), precision=10))
+            try:
+                current_bal = await loop.run_in_executor(None, confirmed_snapshot)
+            except Exception:
+                current_bal = last_bal
+        unexplained_gap = Decimal(str(current_bal)) - Decimal(str(last_bal)) - Decimal(str(amount))
+        if unexplained_gap >= Decimal("0.000001"):
+            amount = float((Decimal(str(amount)) + unexplained_gap).quantize(Decimal("0.000001"), rounding=ROUND_DOWN))
 
         if amount > 0:
             log.info(f"NANO DEPOSIT: +{amount:.6f} NANO | Address: {address[:16]}... | User: {uid}")
 
-            await self.credit_balance(uid, "NANO", amount)
-
-            # Track last_bal + amount rather than the raw current_bal reading —
-            # current_bal can still be a stale pre-receive value on some RPC
-            # backends, which would otherwise make the same amount look
-            # "unexplained" again (and get double-credited) on the next cycle.
-            new_tracked_bal = max(current_bal, last_bal + amount)
-            await loop.run_in_executor(
-                None,
-                lambda: self.sync_col.update_one(
-                    {"_id": sync_id},
-                    {"$set": {"bal": new_tracked_bal, "last_update": datetime.now(timezone.utc)}},
-                    upsert=True,
-                ),
-            )
-
-            token_info = {"symbol": "NANO", "precision": 6}
-            extra = (
-                f"Network: **Nano**\n"
-                f"Address: {address}\n"
-                f"[View on Blocklattice](https://blocklattice.io/account/{address})"
-            )
-            await self.notify_user(uid, "NANO", amount, token_info, extra)
-            await self.log_deposit(uid, "NANO", amount, "", address)
-        elif current_bal != last_bal:
-            # Nothing to credit, but keep the tracked balance in sync so a stale
-            # value doesn't cause a false-positive/negative on the next cycle.
-            await loop.run_in_executor(
-                None,
-                lambda: self.sync_col.update_one(
-                    {"_id": sync_id},
-                    {"$set": {"bal": current_bal, "last_update": datetime.now(timezone.utc)}},
-                    upsert=True,
-                ),
-            )
+            event = {"amount": amount, "observed_bal": last_bal + amount,
+                     "credited_bal": sync_doc.get("credited_bal", 0.0) + amount}
+            result = await loop.run_in_executor(None, lambda: self.wallets.update_one(
+                {"user_id": uid, event_field: {"$exists": False}},
+                {"$inc": {"NANO": amount}, "$set": {event_field: event}},
+            ))
+            if not result.modified_count:
+                return
+            await self._finish_deposit(loop, uid, address, sync_id, event_field, event)
 
         if uid != "bot" and user_doc.get("nano_seed_index", 0) != 0:
             try:
@@ -154,14 +156,6 @@ class NanoDeposit(BaseDeposit):
                 if sweep_result.get("success"):
                     amt = sweep_result["amount"]
                     log.info(f"Swept {amt:.6f} NANO from user {uid} to main wallet")
-                    await loop.run_in_executor(
-                        None,
-                        lambda: self.sync_col.update_one(
-                            {"_id": sync_id},
-                            {"$set": {"bal": 0.0, "last_update": datetime.now(timezone.utc)}},
-                            upsert=True,
-                        ),
-                    )
                 elif sweep_result.get("error") not in (
                     "Balance too low to sweep",
                     "Balance too low after receive",
@@ -169,6 +163,21 @@ class NanoDeposit(BaseDeposit):
                     log.debug(f"Sweep skipped for {uid}: {sweep_result.get('error')}")
             except Exception as sweep_err:
                 log.warning(f"Sweep error for user {uid}: {sweep_err}")
+
+    async def _finish_deposit(self, loop, uid, address, sync_id, event_field, event):
+        await loop.run_in_executor(None, lambda: self.sync_col.update_one(
+            {"_id": sync_id}, {"$set": {
+                "bal": event["observed_bal"], "observed_bal": event["observed_bal"],
+                "credited_bal": event["credited_bal"], "last_update": datetime.now(timezone.utc),
+            }}, upsert=True,
+        ))
+        extra = (f"Network: **Nano**\nAddress: {address}\n"
+                 f"[View on Blocklattice](https://blocklattice.io/account/{address})")
+        await self.notify_user(uid, "NANO", event["amount"], {"symbol": "NANO", "precision": 6}, extra)
+        await self.log_deposit(uid, "NANO", event["amount"], "", address)
+        await loop.run_in_executor(None, lambda: self.wallets.update_one(
+            {"user_id": uid, event_field: event}, {"$unset": {event_field: ""}},
+        ))
 
     async def generate_address(self, user_id: str) -> tuple:
         loop = asyncio.get_event_loop()

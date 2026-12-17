@@ -47,7 +47,7 @@ class TronDeposit(BaseDeposit):
         if not users:
             return
 
-        log.info(f"TRON: Checking {len(users)} address(es) for new deposits...")
+        log.debug(f"TRON: Checking {len(users)} address(es) for new deposits...")
 
         tron_tokens = [t for t in self.bot.tokens if t.get('blockchain') in ('tron', 'trx')]
 

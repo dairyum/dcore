@@ -36,21 +36,22 @@ class AvalancheDeposit(BaseDeposit):
             self.processed_txs.add(tx.get("txid", ""))
         log.info(f"Loaded {len(self.processed_txs)} processed Avalanche TXs")
 
-    async def check_deposits(self):
+    async def check_deposits(self, users=None):
         """Loop principal para detectar depositos Avalanche"""
         if not self.bot.is_ready():
             return
 
         loop = asyncio.get_event_loop()
-        users = await loop.run_in_executor(
-            None,
-            lambda: list(self.wallets.find({"address": {"$exists": True, "$ne": ""}}))
-        )
+        if users is None:
+            users = await loop.run_in_executor(
+                None,
+                lambda: list(self.wallets.find({"address": {"$exists": True, "$ne": ""}}))
+            )
 
         if not users:
             return
 
-        log.info(f"Avalanche: Checking {len(users)} address(es) for new deposits...")
+        log.debug(f"Avalanche: Checking {len(users)} address(es) for new deposits...")
         avax_tokens = [t for t in self.bot.tokens if t.get('blockchain') in ('avalanche', 'avax')]
 
         for user_doc in users:

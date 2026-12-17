@@ -98,7 +98,7 @@ class StellarDeposit(BaseDeposit):
             f"Memo ID: {memo_id}\n"
             f"[View on StellarExpert](https://stellar.expert/explorer/public/tx/{tx_hash})"
         )
-        await self.notify_user(uid, "XLM", amount, token_info, extra)
+        await self.notify_user(uid, "XLM", amount, token_info, extra, tx_id=tx_hash)
         await self.log_deposit(uid, "XLM", amount, tx_hash, hot_address)
 
     async def generate_address(self, user_id: str) -> tuple:

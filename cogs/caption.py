@@ -1,3 +1,4 @@
+from tools.ratelimit import owner_cooldown
 # cogs/caption.py - /caption: AI describes an uploaded image.
 # Reuses the same OpenRouter chat/completions endpoint cogs/search.py already
 # calls for its summarizer, just with a vision-capable model and an
@@ -84,7 +85,7 @@ class Caption(commands.Cog):
 
     @commands.hybrid_command(name="caption", description="Have the AI describe an uploaded image")
     @app_commands.describe(image="The image to describe", question="Optional — ask something specific about the image")
-    @commands.cooldown(1, 15, commands.BucketType.user)
+    @owner_cooldown(1, 15, commands.BucketType.user)
     async def caption(self, ctx: commands.Context, image: discord.Attachment, *, question: str = None):
         if not (image.content_type or "").startswith("image/"):
             await ctx.send("❌ That attachment isn't an image.", ephemeral=True)

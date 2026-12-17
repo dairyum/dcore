@@ -11,6 +11,9 @@ import logging
 import time
 from datetime import datetime, timezone
 from tools.rank_card_gen import generate_rank_card
+from tools.levelup_ui import prepare_levelup, send_levelup
+from tools.help_branding import prepare_emojis, DASHBOARD_URL, emoji
+from cogs.mine import get_rank, LEVEL_RANKS
 from tools.embeds import EMBED_COLOR, SUCCESS_COLOR, ERROR_COLOR, WARNING_COLOR, FOOTER_TEXT
 
 logger = logging.getLogger("rank")
@@ -20,11 +23,55 @@ CHAT_XP_MAX = 25
 CHAT_XP_COOLDOWN_SECONDS = 60
 
 
+class RankProfileView(discord.ui.View):
+    def __init__(self, bot):
+        super().__init__(timeout=120)
+        self.bot = bot
+        leaderboard = discord.ui.Button(label='Leaderboard', style=discord.ButtonStyle.primary,
+                                        emoji=emoji(bot, 'levelup'))
+        leaderboard.callback = self.show_leaderboard
+        self.add_item(leaderboard)
+        self.add_item(discord.ui.Button(label='Dashboard', url=DASHBOARD_URL,
+                                       emoji=emoji(bot, 'dashboard')))
+
+    async def show_leaderboard(self, interaction):
+        command = self.bot.get_command('leaderboard')
+        if command is None:
+            await interaction.response.send_message('Leaderboard is temporarily unavailable.', ephemeral=True)
+            return
+        ctx = await commands.Context.from_interaction(interaction)
+        await ctx.invoke(command)
+
+    async def on_timeout(self):
+        if getattr(self, 'message', None):
+            for item in self.children:
+                if not item.url:
+                    item.disabled = True
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+
 class Rank(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.wallets = bot.wallets_collection
         self._last_xp_at = {}  # user_id -> unix timestamp, in-memory anti-spam cooldown
+        self._emoji_task = None
+
+    async def cog_load(self):
+        if self.bot.is_ready():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._emoji_task is None or self._emoji_task.done():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    async def cog_unload(self):
+        if self._emoji_task and not self._emoji_task.done():
+            self._emoji_task.cancel()
 
     async def _get_rank_position(self, user_id: str, level: int, xp: int) -> int:
         """1-indexed position: how many users rank strictly above this one,
@@ -58,7 +105,7 @@ class Rank(commands.Cog):
             return
 
         loop = asyncio.get_event_loop()
-        exists = await loop.run_in_executor(None, lambda: self.wallets.find_one({"user_id": user_id}, {"_id": 1}))
+        exists = await loop.run_in_executor(None, lambda: self.wallets.find_one({"user_id": user_id}, {"_id": 1, "level": 1}))
         if not exists:
             await loop.run_in_executor(
                 None, lambda: self.wallets.update_one({"user_id": user_id}, {"$setOnInsert": {"level": 1, "xp": 0}}, upsert=True)
@@ -75,13 +122,14 @@ class Rank(commands.Cog):
 
         if level_up:
             try:
-                embed = discord.Embed(
-                    description=f"🎉 {message.author.mention} leveled up to **Level {new_level}**!",
-                    color=SUCCESS_COLOR
-                )
-                await message.channel.send(embed=embed, delete_after=15)
+                wallet = await loop.run_in_executor(None, lambda: self.wallets.find_one({'user_id': user_id}))
+                embed, files = await prepare_levelup(
+                    self.bot, message.author, new_level, get_rank(new_level)['name'],
+                    (wallet or {}).get('xp', 0), self.bot.calculate_xp_for_level(new_level),
+                    (exists or {}).get('level', 1))
+                await send_levelup(message.channel, embed, files)
             except Exception:
-                pass
+                logger.warning('Could not send level-up announcement for %s', user_id, exc_info=True)
             try:
                 await self._sync_user_level_roles(message.guild, message.author, new_level)
             except Exception as e:
@@ -110,8 +158,7 @@ class Rank(commands.Cog):
             except Exception as e:
                 logger.warning(f"Level auto-role error: {e}")
 
-    @commands.hybrid_command(name="rank", description="View your (or someone else's) level card")
-    @discord.app_commands.describe(user="Whose rank to view (defaults to you)")
+    @commands.command(name="rank", description="View your (or someone else's) level card")
     async def rank(self, ctx: commands.Context, user: discord.Member = None):
         await ctx.defer()
         target = user or ctx.author
@@ -124,7 +171,17 @@ class Rank(commands.Cog):
         max_xp = self.bot.calculate_xp_for_level(level)
 
         rank_pos = await self._get_rank_position(target_id, level, xp)
+        rank_name = get_rank(level)['name']
+        next_rank = next((entry for entry in LEVEL_RANKS if entry['min_level'] > level), None)
+        embed = discord.Embed(title='RANK · Player profile', color=0x00F0FF,
+            description=f'{target.mention} · **{rank_name}**')
+        embed.add_field(name='Level', value=f'**{level}**')
+        embed.add_field(name='Global position', value=f'**#{rank_pos:,}**')
+        embed.add_field(name='XP progress', value=f'**{xp:,} / {max_xp:,}**')
+        embed.set_footer(text='DCORE · Progress from chat and mining')
+        view = RankProfileView(self.bot)
 
+        file = None
         try:
             buf = await loop.run_in_executor(
                 None,
@@ -135,20 +192,23 @@ class Rank(commands.Cog):
                     max_xp=max_xp,
                     rank=rank_pos,
                     avatar_url=target.display_avatar.url,
+                    rank_name=rank_name,
+                    next_rank_name=next_rank['name'] if next_rank else None,
+                    next_rank_level=next_rank['min_level'] if next_rank else None,
                 )
             )
             file = discord.File(fp=buf, filename="rank.png")
-            await ctx.send(file=file)
+            embed.set_image(url='attachment://rank.png')
+            view.message = await ctx.send(embed=embed, file=file, view=view)
         except Exception as e:
             logger.error(f"Rank card generation error for {target_id}: {e}")
-            embed = discord.Embed(
-                title=f"📊 {target.display_name}'s Rank",
-                description=f"**Level {level}** • {xp:,}/{max_xp:,} XP • Server Rank **#{rank_pos}**",
-                color=EMBED_COLOR
-            )
-            await ctx.send(embed=embed)
+            embed.set_image(url=None)
+            view.message = await ctx.send(embed=embed, view=view)
+        finally:
+            if file:
+                file.close()
 
-    @commands.hybrid_command(name="leaderboard", description="Top 10 most active members by level/XP", aliases=["lb"])
+    @commands.command(name="leaderboard", description="Top 10 most active members by level/XP", aliases=["lb"])
     async def leaderboard(self, ctx: commands.Context):
         await ctx.defer()
         loop = asyncio.get_event_loop()

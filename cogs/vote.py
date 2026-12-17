@@ -1,3 +1,4 @@
+from tools.ratelimit import is_cooldown_exempt
 import discord
 from discord.ext import commands, tasks
 from discord import app_commands
@@ -11,13 +12,14 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 from cogs.mine import create_onchain_tx
+from tools.help_branding import prepare_emojis
+from tools.vote_ui import (VoteActionsView, vote_state_embed, vote_reward_embed,
+                           send_vote_card, edit_vote_state)
 
 log = logging.getLogger(__name__)
 
 ssl_context = ssl.create_default_context(cafile=certifi.where())
 
-VOTE_IMAGE = "https://i.ibb.co/R40GSZZh/vote.png"
-BOT_LOGO = "https://i.ibb.co/dYL5x5k/logo.png"
 TOPGG_V1_BASE = "https://top.gg/api/v1"
 
 VOTE_NOT_DETECTED = "not_detected"
@@ -34,10 +36,22 @@ class VoteCommand(commands.Cog):
         self.bot = bot
         self._active_votes = set()
         self._topgg_bot_id = None
+        self._emoji_task = None
         self.check_vote_time.start()
 
-    def cog_unload(self):
+    async def cog_load(self):
+        if self.bot.is_ready():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._emoji_task is None or self._emoji_task.done():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    async def cog_unload(self):
         self.check_vote_time.cancel()
+        if self._emoji_task is not None and not self._emoji_task.done():
+            self._emoji_task.cancel()
 
     @property
     def tokens(self):
@@ -144,16 +158,13 @@ class VoteCommand(commands.Cog):
         description="Vote for DTEMPEST on Top.gg and earn a random token reward!"
     )
     async def vote(self, ctx: commands.Context):
+        if ctx.interaction:
+            await ctx.defer()
         author = ctx.author
         user_id = str(author.id)
 
         if user_id in self._active_votes:
-            await ctx.send(embed=discord.Embed(
-                title="⏳ Vote Already In Progress",
-                description="You already have an active vote check running.\nPlease wait for it to finish.",
-                color=discord.Color.orange(),
-                timestamp=datetime.now(timezone.utc)
-            ).set_footer(text="DTEMPEST"), ephemeral=True)
+            await send_vote_card(ctx, vote_state_embed(self.bot, 'active'), ephemeral=True, artwork=False)
             return
 
         self._active_votes.add(user_id)
@@ -178,89 +189,37 @@ class VoteCommand(commands.Cog):
 
         delta = curr_time - user_wallet.get("vote_block", 0)
 
-        if delta >= VOTE_COOLDOWN_SECONDS:
+        if delta >= VOTE_COOLDOWN_SECONDS or is_cooldown_exempt(user_id):
             topgg_token = os.getenv('TOPGG_TOKEN')
             if not topgg_token:
-                await ctx.send(embed=discord.Embed(
-                    title="⚠️ Voting Unavailable",
-                    description="The voting system is currently down. Please inform the bot owner.",
-                    color=discord.Color.orange(),
-                    timestamp=datetime.now(timezone.utc)
-                ).set_footer(text="DTEMPEST"))
+                await send_vote_card(ctx, vote_state_embed(self.bot, 'unavailable'), artwork=False)
                 return
 
             topgg_bot_id = self._get_topgg_bot_id()
 
-            em = discord.Embed(
-                title="🗳️ Cast Your Vote for DTEMPEST!",
-                description=(
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    "Vote for **DTEMPEST** on Top.gg to earn a **random token reward**!\n\n"
-                    f"**[🔗 Click here to vote on Top.gg](https://top.gg/bot/{topgg_bot_id}/vote)**\n\n"
-                    f"⏳ Checking your vote status every **{VOTE_CHECK_INTERVAL}s**...\n"
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                ),
-                color=discord.Color.from_rgb(88, 101, 242),
-                timestamp=datetime.now(timezone.utc)
-            )
-            em.set_thumbnail(url=BOT_LOGO)
-            em.set_footer(text="DTEMPEST")
-            msg = await ctx.send(embed=em)
-
+            view = VoteActionsView(self.bot, author, topgg_bot_id)
+            em = vote_state_embed(self.bot, interval=VOTE_CHECK_INTERVAL, max_checks=MAX_VOTE_CHECKS)
+            msg = await send_vote_card(ctx, em, view)
             result = None
             extra = None
             last_no_account = False
 
             for attempt in range(1, MAX_VOTE_CHECKS + 1):
                 await asyncio.sleep(VOTE_CHECK_INTERVAL)
-
-                remaining = MAX_VOTE_CHECKS - attempt
                 result, extra = await self._check_vote(author.id, topgg_token)
-
                 if result == VOTE_CONFIRMED:
                     break
-
                 if result == VOTE_NO_ACCOUNT:
                     last_no_account = True
-                    if remaining > 0:
-                        em.title = "🔗 Link Your Top.gg Account"
-                        em.description = (
-                            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                            "You need a **Top.gg account** linked to your Discord!\n\n"
-                            "**Step 1:** [Log in to Top.gg](https://top.gg/) with Discord\n"
-                            f"**Step 2:** [Vote for DTEMPEST](https://top.gg/bot/{topgg_bot_id}/vote)\n\n"
-                            f"🔄 Rechecking in **{VOTE_CHECK_INTERVAL}s**... (attempt {attempt}/{MAX_VOTE_CHECKS})\n"
-                            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                        )
-                        em.color = discord.Color.from_rgb(88, 101, 242)
-                        await msg.edit(embed=em)
-                    continue
-
-                if result == VOTE_NOT_DETECTED:
-                    if remaining > 0:
-                        em.title = "🗳️ Vote Not Yet Detected"
-                        em.description = (
-                            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                            f"**[🔗 Click here to vote on Top.gg](https://top.gg/bot/{topgg_bot_id}/vote)**\n\n"
-                            f"🔄 Rechecking in **{VOTE_CHECK_INTERVAL}s**... (attempt {attempt}/{MAX_VOTE_CHECKS})\n"
-                            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                        )
-                        em.color = discord.Color.from_rgb(255, 165, 0)
-                        await msg.edit(embed=em)
-                    continue
-
-                if result is None:
-                    if remaining > 0:
-                        em.title = "⚠️ Temporary Error"
-                        em.description = (
-                            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                            "Could not reach Top.gg API.\n\n"
-                            f"🔄 Retrying in **{VOTE_CHECK_INTERVAL}s**... (attempt {attempt}/{MAX_VOTE_CHECKS})\n"
-                            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                        )
-                        em.color = discord.Color.red()
-                        await msg.edit(embed=em)
-                    continue
+                    state = 'no_account'
+                elif result == VOTE_NOT_DETECTED:
+                    state = 'not_detected'
+                else:
+                    state = 'retry'
+                if attempt < MAX_VOTE_CHECKS:
+                    em = vote_state_embed(self.bot, state, attempt=attempt,
+                        max_checks=MAX_VOTE_CHECKS, interval=VOTE_CHECK_INTERVAL)
+                    await edit_vote_state(msg, em, view)
 
             if result == VOTE_CONFIRMED:
                 bot_wallet = self.bot.wallets_collection.find_one({'user_id': 'bot'})
@@ -277,7 +236,7 @@ class VoteCommand(commands.Cog):
                     if token.get('is_reward_eligible') and get_val(bot_wallet, token['symbol']) > 0
                 ]
                 if not eligible_tokens:
-                    await ctx.send("🚫 The reward pool is currently empty. Please inform the bot owner.")
+                    await edit_vote_state(msg, vote_state_embed(self.bot, 'empty'), view)
                     return
 
                 token_info = random.choice(eligible_tokens)
@@ -300,7 +259,7 @@ class VoteCommand(commands.Cog):
                     return_document=True
                 )
                 if not deduct_result:
-                    await ctx.send("🚫 The reward pool for that token just ran out — try `/vote` again in a moment.")
+                    await edit_vote_state(msg, vote_state_embed(self.bot, 'empty'), view)
                     return
 
                 self.bot.wallets_collection.update_one(
@@ -327,90 +286,22 @@ class VoteCommand(commands.Cog):
                     channel_id=ctx.channel.id
                 )
 
-                reward_embed = discord.Embed(
-                    title="🎉 Vote Reward Claimed!",
-                    description=(
-                        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                        f"Thank you for voting for **DTEMPEST**!\n\n"
-                        f"Your support keeps us growing. 🚀\n"
-                        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                    ),
-                    color=discord.Color.green(),
-                    timestamp=datetime.now(timezone.utc)
-                )
-                reward_embed.add_field(
-                    name="💰 Reward",
-                    value=self.format_quantity(token_reward, token_info),
-                    inline=False
-                )
-                reward_embed.add_field(
-                    name="⏰ Next Vote",
-                    value="In 12 hours",
-                    inline=False
-                )
-                reward_embed.add_field(name="🔗 Explorer", value=f"[View Transaction](https://bot.dtempest.site/explore/tx/{vote_tx_hash})", inline=False)
-                reward_embed.set_image(url=VOTE_IMAGE)
-                reward_embed.set_thumbnail(url=author.avatar.url if author.avatar else None)
-                reward_embed.set_footer(text="DTEMPEST")
-
-                await msg.edit(embed=reward_embed)
-            elif last_no_account:
-                em.title = "🔗 Top.gg Account Required"
-                em.description = (
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    "You need a **Top.gg account** linked to your Discord to vote!\n\n"
-                    "**Step 1:** [Log in to Top.gg](https://top.gg/) with your Discord account\n"
-                    f"**Step 2:** [Vote for DTEMPEST](https://top.gg/bot/{topgg_bot_id}/vote)\n"
-                    "**Step 3:** Use `/vote` again to claim your reward!\n"
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                )
-                em.color = discord.Color.from_rgb(88, 101, 242)
-                await msg.edit(embed=em)
-            elif result == VOTE_NOT_DETECTED:
-                em.title = "🔔 Vote Not Detected"
-                em.description = (
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    "It looks like you haven't voted yet.\n\n"
-                    f"**[🔗 Click here to vote on Top.gg](https://top.gg/bot/{topgg_bot_id}/vote)**\n\n"
-                    "Make sure you're logged in to Top.gg with your Discord account,\n"
-                    "then try `/vote` again after voting!\n"
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                )
-                em.color = discord.Color.orange()
-                await msg.edit(embed=em)
+                exempt = is_cooldown_exempt(user_id)
+                reward_em = vote_reward_embed(self.bot, author, token_reward, token_info, curr_time, exempt)
+                reward_view = VoteActionsView(self.bot, author, topgg_bot_id, finished=True, exempt=exempt)
+                view.stop()
+                await send_vote_card(ctx, reward_em, reward_view, message=msg,
+                                     reward=(token_reward, token_info), exempt=exempt)
             else:
-                em.title = "⚠️ Error Checking Vote"
-                em.description = (
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    "There was an issue verifying your vote.\n\n"
-                    "Please try again in a few minutes.\n"
-                    "If the problem persists, inform the bot owner.\n"
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                )
-                em.color = discord.Color.red()
-                await msg.edit(embed=em)
+                state = 'no_account_final' if last_no_account else 'not_detected_final' if result == VOTE_NOT_DETECTED else 'error'
+                await edit_vote_state(msg, vote_state_embed(self.bot, state), view)
         else:
-            seconds = VOTE_COOLDOWN_SECONDS - delta
-            hours, remainder = divmod(seconds, 3600)
-            minutes, _ = divmod(remainder, 60)
+            ready_at = user_wallet.get('vote_block', 0) + VOTE_COOLDOWN_SECONDS
+            em = vote_state_embed(self.bot, 'cooldown', ready_at=ready_at)
+            view = VoteActionsView(self.bot, author, self._get_topgg_bot_id())
+            await send_vote_card(ctx, em, view)
 
-            em = discord.Embed(
-                title="⏳ Voting Cooldown",
-                description=(
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                    f"You've already voted recently!\n\n"
-                    f"⏰ **Next Vote Available In:** `{int(hours)}h {int(minutes)}m`\n"
-                    f"Come back then for more rewards! 🎁\n"
-                    "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-                ),
-                color=discord.Color.from_rgb(255, 102, 0),
-                timestamp=datetime.now(timezone.utc)
-            )
-            em.set_thumbnail(url=author.avatar.url if author.avatar else None)
-            em.set_footer(text="DTEMPEST")
-            await ctx.send(embed=em)
-
-    @tasks.loop(seconds=60)
+    @tasks.loop(seconds=120)
     async def check_vote_time(self):
         """Mirrors cogs/mine.py's check_mining_time — pings a user in the
         channel they last voted from once their 12h cooldown is back up."""

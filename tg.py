@@ -1,3 +1,8 @@
+if __name__ == "__main__":
+    from start_all import entry, on_stop
+    entry("telegram")
+
+from tools.ratelimit import is_cooldown_exempt
 # telegram_bot.py - DTEMPEST Mirror Bot & Mini-App for Telegram
 import asyncio
 import io
@@ -18,6 +23,7 @@ from pymongo import MongoClient
 
 # Internal tools
 from tools.telegram_engine import TelegramEngine, make_inline_keyboard
+from tools.service_health import start_heartbeat
 from price import get_token_price
 
 logging.basicConfig(
@@ -28,7 +34,8 @@ log = logging.getLogger("telegram_bot")
 
 MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
 MONGO_DB_NAME = os.getenv("MONGO_DB_NAME", "tempest")
-DASHBOARD_URL = os.getenv("DASHBOARD_URL", "https://dtempest.app")
+DASHBOARD_URL = os.getenv("DASHBOARD_BASE_URL") or os.getenv("DASHBOARD_URL", "https://bot.dtempest.site")
+TELEGRAM_MINI_APP_URL = os.getenv("TELEGRAM_MINI_APP_URL") or DASHBOARD_URL.rstrip("/") + "/telegram"
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 WAX_ACCOUNT = os.getenv("WAX_ACCOUNT", "tempestgame1")
 
@@ -212,7 +219,7 @@ class TelegramBotService:
                 {"text": "🎲 Games", "callback_data": "btn_games"},
             ],
             [
-                {"text": "🌐 Open DTEMPEST Mini-App", "web_app": {"url": DASHBOARD_URL}}
+                {"text": "💼 Wallet & stats", "web_app": {"url": TELEGRAM_MINI_APP_URL}}
             ],
             [
                 {"text": "🔗 Link Discord", "callback_data": "btn_link_info"},
@@ -220,6 +227,8 @@ class TelegramBotService:
             ]
         ])
 
+        if str(chat_id) != str(tg_id):
+            keyboard["inline_keyboard"] = [row for row in keyboard["inline_keyboard"] if not any("web_app" in button for button in row)]
         await self.engine.send_message(chat_id, text, reply_markup=keyboard)
 
     async def handle_balance(self, chat_id: int, user: dict):
@@ -462,7 +471,7 @@ class TelegramBotService:
         speed_level = (mining_doc or {}).get("upgrades", {}).get("speed", 0)
         cooldown = max(2100, 3600 - (speed_level * 300))
 
-        if now - last_mine < cooldown:
+        if now - last_mine < cooldown and not is_cooldown_exempt(uid):
             rem = int(cooldown - (now - last_mine))
             mins, secs = divmod(rem, 60)
             await self._send(chat_id, f"⏳ <b>Pickaxe overheated.</b> Wait <b>{mins}m {secs}s</b> before mining again.")
@@ -516,7 +525,7 @@ class TelegramBotService:
             f"⛏️ <b>MINING SUCCESSFUL!</b> ⛏️\n\n"
             f"You extracted valuable minerals from the cave!\n"
             f"• <b>+{reward_amount} {symbol}</b> {emoji}\n\n"
-            f"Come back in {cd_mins} minutes to keep mining!"
+            + ("Ready to mine again — owner access." if is_cooldown_exempt(uid) else f"Come back in {cd_mins} minutes to keep mining!")
         )
         keyboard = make_inline_keyboard([
             [{"text": "💼 View Balances", "callback_data": "btn_balances"}],
@@ -907,8 +916,11 @@ class TelegramBotService:
         """Main Telegram polling loop"""
         log.info(f"Starting DTEMPEST Telegram Bot service on database '{MONGO_DB_NAME}'...")
         self.is_running = True
+        if __name__ == "__main__":
+            on_stop(lambda: setattr(self, "is_running", False))
         offset = 0
 
+        start_heartbeat(self.db, "telegram", interval=60)
         await self.resume_airdrops_on_startup()
 
         while self.is_running:

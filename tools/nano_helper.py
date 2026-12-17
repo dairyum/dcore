@@ -174,14 +174,7 @@ def check_receivable(address: str, count: int = 20) -> list:
 
 
 def receive_pending(wallet) -> tuple:
-    """Receive all pending blocks for wallet.
-
-    Returns (hashes, total_amount) where total_amount is computed from each
-    pending send block's own on-chain amount — NOT from a balance snapshot
-    taken after receiving. A balance read immediately after receive_all() can
-    still reflect the pre-receive value on some RPC backends (read-after-write
-    lag), which previously caused freshly-received deposits to be missed by
-    the balance-diff check in the deposit handler."""
+    """Return only send hashes whose receive_specific returned a process hash."""
     from nanohakase.util import raw_to_whole
 
     try:
@@ -191,17 +184,22 @@ def receive_pending(wallet) -> tuple:
             return [], 0.0
 
         total_raw = 0
+        received = []
         for h in hashes:
             try:
                 info = wallet.rpc.get_block_info(h)
-                total_raw += int(info.get("amount", 0))
+                amount_raw = int(info["amount"])
+                if amount_raw <= 0:
+                    continue
+                result = wallet.receive_specific(h)
+                if isinstance(result, dict) and result.get("hash") and not result.get("error"):
+                    total_raw += amount_raw
+                    received.append(h)
             except Exception as e:
-                log.warning(f"Could not read amount for pending Nano block {h}: {e}")
-
-        wallet.receive_all()
+                log.warning(f"Could not confirm pending Nano block {h}: {e}")
 
         total_amount = float(raw_to_whole(total_raw, precision=10)) if total_raw else 0.0
-        return hashes, total_amount
+        return received, total_amount
     except Exception as e:
         log.error(f"Error receiving pending Nano: {e}")
         return [], 0.0
@@ -210,7 +208,7 @@ def receive_pending(wallet) -> tuple:
 def send_nano(wallet, to_address: str, amount: str) -> dict:
     try:
         result = wallet.send(to_address, amount)
-        if result and "hash" in result:
+        if isinstance(result, dict) and result.get("hash") and not result.get("error"):
             return {"success": True, "hash": result["hash"]}
         return {"success": False, "error": str(result)}
     except Exception as e:
@@ -227,14 +225,11 @@ def get_main_address() -> str:
 
 
 def sweep_user_wallet_to_main(wallets_collection, user_id: str, sync_col=None, skip_deposit_detect=False) -> dict:
-    """Sweep all NANO from a user wallet to the main wallet (index 0).
+    """Sweep only explicitly credited funds; never receive or auto-credit here.
 
-    If sync_col is provided and skip_deposit_detect is False:
-        detects and credits any pending deposit BEFORE sweeping.
-    If skip_deposit_detect is True:
-        assumes deposits were already credited by check_deposits — skips deposit detection.
-
-    Returns dict with success, amount, hash, error, deposit_amount, address keys."""
+    The legacy arguments and result keys are retained for existing callers.
+    Both modes require tracking written by the deposit handler.
+    """
     try:
         user_doc, wallet_inst = get_user_wallet_instance(wallets_collection, user_id)
         if not user_doc or not wallet_inst:
@@ -242,31 +237,15 @@ def sweep_user_wallet_to_main(wallets_collection, user_id: str, sync_col=None, s
 
         address = user_doc.get("nano_address", "")
 
-        received_hashes, received_amount = receive_pending(wallet_inst)
-        if received_hashes:
-            log.info(f"Received {len(received_hashes)} pending block(s) totalling {received_amount:.6f} NANO before sweep for user {user_id}")
-
-        current_bal = check_balance(address)
-
         deposit_amount = 0.0
-        if sync_col is not None and not skip_deposit_detect:
-            sync_id = f"nano_{address}"
-            sync_doc = sync_col.find_one({"_id": sync_id})
-            last_bal = sync_doc.get("bal", 0.0) if sync_doc else 0.0
-
-            if current_bal > last_bal + 0.000001:
-                deposit_amount = round(current_bal - last_bal, 6)
-                wallets_collection.update_one(
-                    {"user_id": user_id},
-                    {"$inc": {"NANO": deposit_amount}},
-                )
-                log.info(f"Sweep credited deposit: +{deposit_amount:.6f} NANO to user {user_id} internal balance")
-
-            sync_col.update_one(
-                {"_id": sync_id},
-                {"$set": {"bal": current_bal, "last_update": datetime.now(timezone.utc)}},
-                upsert=True,
-            )
+        sync_id = f"nano_{address}"
+        sync_doc = sync_col.find_one({"_id": sync_id}) if sync_col is not None else None
+        if (not sync_doc or "credited_bal" not in sync_doc
+                or user_doc.get("nano_deposit_event") or sync_doc.get("sweep_inflight")):
+            return {"success": False, "error": "No eligible credited tracking", "deposit_amount": 0.0, "address": address}
+        from decimal import Decimal, ROUND_DOWN
+        credited = Decimal(str(sync_doc["credited_bal"]))
+        current_bal = check_balance(address)
 
         if current_bal < 0.00001:
             return {"success": False, "error": "Balance too low to sweep", "balance": current_bal, "deposit_amount": deposit_amount, "address": address}
@@ -277,26 +256,35 @@ def sweep_user_wallet_to_main(wallets_collection, user_id: str, sync_col=None, s
         # Floor (never round up) and shave a hair of dust off the top, so a
         # send never asks for more than what's actually on-chain if current_bal
         # is nudged by a same-instant representative/change block elsewhere.
-        import math
-        safe_bal = max(0.0, math.floor((current_bal - 0.000001) * 1000000) / 1000000)
+        eligible = min(credited, Decimal(str(current_bal)))
+        safe_bal = float(max(Decimal(0), eligible - Decimal("0.000001")).quantize(Decimal("0.000001"), rounding=ROUND_DOWN))
         if safe_bal < 0.00001:
             return {"success": False, "error": "Balance too low to sweep", "balance": current_bal, "deposit_amount": deposit_amount, "address": address}
         amount_str = f"{safe_bal:.6f}"
+        # An ambiguous send/crash must not authorize a second sweep.
+        claimed = sync_col.update_one(
+            {"_id": sync_id, "credited_bal": sync_doc["credited_bal"], "sweep_inflight": {"$exists": False}},
+            {"$set": {"sweep_inflight": {"amount": safe_bal}}},
+        )
+        if not claimed.modified_count:
+            return {"success": False, "error": "Sweep already in progress", "deposit_amount": 0.0, "address": address}
         result = send_nano(wallet_inst, main_address, amount_str)
 
         if result.get("success"):
             idx = user_doc.get("nano_seed_index", "?")
             log.info(f"Swept {safe_bal:.6f} NANO from user {user_id} (idx {idx}) to main wallet")
-            if sync_col is not None:
-                sync_col.update_one({"_id": f"nano_{address}"}, {"$unset": {"sweep_fail_notified": ""}})
-            return {"success": True, "amount": safe_bal, "hash": result["hash"], "deposit_amount": deposit_amount, "address": address}
+            remaining = float(credited - Decimal(amount_str))
+            observed = max(0.0, float(Decimal(str(sync_doc.get("observed_bal", sync_doc.get("bal", 0)))) - Decimal(amount_str)))
+            sync_col.update_one({"_id": sync_id}, {
+                "$set": {"credited_bal": remaining, "observed_bal": observed, "bal": observed,
+                         "last_sweep_hash": result["hash"], "last_update": datetime.now(timezone.utc)},
+                "$unset": {"sweep_fail_notified": "", "sweep_inflight": ""},
+            })
+            return {"success": True, "amount": safe_bal, "hash": result["hash"], "deposit_amount": deposit_amount, "address": address, "remaining_balance": remaining}
         else:
             err = result.get("error", "unknown")
-            # Insufficient-balance sweep failures are almost always a benign,
-            # self-resolving race (a deposit/withdraw landed between our
-            # balance read and the send) rather than something actionable, so
-            # only log it once per address until a sweep actually succeeds
-            # again — otherwise every retry cycle re-spams the same error.
+            # Keep the claim on any failure: a timeout can hide an accepted send.
+            # Reconciliation is required before authorizing another attempt.
             already_notified = False
             if sync_col is not None:
                 sync_doc = sync_col.find_one({"_id": f"nano_{address}"}) or {}
@@ -308,7 +296,7 @@ def sweep_user_wallet_to_main(wallets_collection, user_id: str, sync_col=None, s
                         upsert=True,
                     )
             if not already_notified:
-                log.warning(f"Sweep send failed for user {user_id} (will retry silently): {err}")
+                log.warning(f"Sweep send failed for user {user_id}; reconciliation required before retry: {err}")
             return {"success": False, "error": result.get("error", "Send failed"), "balance": current_bal, "deposit_amount": deposit_amount, "address": address}
 
     except Exception as e:
@@ -317,13 +305,7 @@ def sweep_user_wallet_to_main(wallets_collection, user_id: str, sync_col=None, s
 
 
 def sweep_all_wallets(wallets_collection, sync_col=None, skip_deposit_detect=False) -> list:
-    """Sweep all user wallets to main.
-
-    If skip_deposit_detect is True: assumes check_deposits already credited deposits —
-    only sweeps on-chain balance without re-detecting.
-    If skip_deposit_detect is False (legacy mode): detects and credits deposits before sweeping.
-
-    Returns list of results with user_id, seed_index, deposit_amount, address keys."""
+    """Sweep eligible credited balances, without receiving or auto-crediting."""
     results = []
     users = list(wallets_collection.find({
         "nano_address": {"$exists": True, "$ne": ""},

@@ -1,6 +1,7 @@
 import asyncio
 import logging
-from price import price_cache, get_token_price, CACHE_TTL, NEGATIVE_CACHE_TTL
+from price import price_cache, get_token_price, CACHE_TTL, NEGATIVE_CACHE_TTL, WAX_TOKENS
+from tools.wax_prices import wax_cache_key
 import time
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ async def get_cached_price_async(token_dict):
     contract = token_dict.get('contract_address') or token_dict.get('contract')
 
     if blockchain == 'wax':
-        cache_key = f"wax:{symbol}"
+        cache_key = wax_cache_key(symbol, contract, WAX_TOKENS)
     else:
         cache_key = f"evm:{blockchain}:{symbol}:{contract}"
 
@@ -61,7 +62,7 @@ def get_cached_price(token_dict):
     contract = token_dict.get('contract_address') or token_dict.get('contract')
 
     if blockchain == 'wax':
-        cache_key = f"wax:{symbol}"
+        cache_key = wax_cache_key(symbol, contract, WAX_TOKENS)
     else:
         cache_key = f"evm:{blockchain}:{symbol}:{contract}"
 
@@ -139,6 +140,9 @@ async def ensure_wallet(bot, user_id):
     return user_wallet
 
 
+_balance_quote_slots = asyncio.Semaphore(6)
+
+
 async def get_user_balance(bot, user_id, token_symbol=None):
     """
     Shared helper to get user balances.
@@ -177,10 +181,8 @@ async def get_user_balance(bot, user_id, token_symbol=None):
         tokens = [t for t in tokens if t['symbol'] == token_symbol.upper()]
 
     balances_obj = user_wallet.get('balances', {})
-    processed = []
-    total_usd = 0.0
 
-    for token in tokens:
+    async def load_token(token):
         symbol = token['symbol']
         b_key = f"{symbol}_{token['blockchain']}"
 
@@ -190,10 +192,13 @@ async def get_user_balance(bot, user_id, token_symbol=None):
         )
         amt = float(amt) if amt else 0.0
 
-        price = await get_cached_price_async(token)
+        price = 0.0
+        if amt or token_symbol:
+            async with _balance_quote_slots:
+                price = await get_cached_price_async(token)
         usd_v = amt * price if price else 0.0
 
-        processed.append({
+        return {
             'symbol': symbol,
             'name': token['name'],
             'amount': amt,
@@ -203,8 +208,10 @@ async def get_user_balance(bot, user_id, token_symbol=None):
             'precision': token.get('precision', 6),
             'blockchain': token['blockchain'],
             'is_reward_eligible': token.get('is_reward_eligible', False)
-        })
-        total_usd += usd_v
+        }
+
+    processed = await asyncio.gather(*(load_token(token) for token in tokens))
+    total_usd = sum(row['usd_value'] for row in processed)
 
     processed.sort(key=lambda x: x['usd_value'], reverse=True)
 

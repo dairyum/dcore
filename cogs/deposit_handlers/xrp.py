@@ -107,7 +107,7 @@ class XrpDeposit(BaseDeposit):
             f"Destination Tag: {tag}\n"
             f"[View on XRPScan](https://xrpscan.com/tx/{tx_hash})"
         )
-        await self.notify_user(uid, "XRP", amount, token_info, extra)
+        await self.notify_user(uid, "XRP", amount, token_info, extra, tx_id=tx_hash)
         await self.log_deposit(uid, "XRP", amount, tx_hash, hot_address)
 
     async def generate_address(self, user_id: str) -> tuple:

@@ -1,133 +1,90 @@
-# tools/rank_card_gen.py - Pillow-rendered /rank card: avatar, level, XP
-# progress bar, server rank position. Separate from tools/card_gen.py (the
-# balance "ID card") since the content and layout are different — this one
-# is about progression, that one is about wallet balance.
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
-import requests
+"""DCORE progression profile, using the shared celebration art and rank crest."""
 from io import BytesIO
+from functools import lru_cache
 from urllib.parse import urlparse
-import os
-import math
+import logging
 
-WIDTH, HEIGHT = 934, 282
+import requests
+from PIL import Image, ImageDraw, ImageOps
+from tools.faucet_card_gen import ROOT, _font, _fit_font
 
-
-def _load_font(size):
-    for p in ("LilitaOne-Regular.ttf", os.path.join("fonts", "LilitaOne-Regular.ttf")):
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
+WIDTH, HEIGHT = 1200, 480
+log = logging.getLogger(__name__)
 
 
 def _fetch_avatar(avatar_url: str, size: int):
     parsed = urlparse(avatar_url)
-    if parsed.scheme not in ("https", "http"):
-        raise ValueError("Invalid URL scheme")
-    host = parsed.hostname or ""
-    if host in ("localhost", "127.0.0.1", "0.0.0.0") or host.endswith(".local") or host.startswith("169.254."):
-        raise ValueError("Internal URLs not allowed")
-    resp = requests.get(avatar_url, timeout=5, headers={"User-Agent": "DTEMPEST-RankCard/1.0"})
+    # Discord avatars are supplied by display_avatar, never arbitrary remote URLs.
+    if parsed.scheme != 'https' or parsed.hostname not in ('cdn.discordapp.com', 'media.discordapp.net'):
+        raise ValueError('Expected a Discord avatar URL')
+    resp = requests.get(avatar_url, timeout=5, allow_redirects=False,
+                        headers={'User-Agent': 'DCORE-RankCard/2.0'})
     resp.raise_for_status()
-    img = Image.open(BytesIO(resp.content)).convert("RGBA")
-    return img.resize((size, size), Image.LANCZOS)
+    with Image.open(BytesIO(resp.content)) as image:
+        return ImageOps.fit(image.convert('RGBA'), (size, size), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=1)
+def _artwork():
+    with Image.open(ROOT / 'assets/levelup/levelup-background.jpg') as image:
+        return image.convert('RGBA').resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+
+
+@lru_cache(maxsize=1)
+def _crest():
+    with Image.open(ROOT / 'assets/help/emojis/dcore_levelup.png') as image:
+        return image.convert('RGBA').resize((100, 100), Image.Resampling.LANCZOS)
 
 
 def generate_rank_card(username: str, level: int, current_xp: int, max_xp: int,
-                        rank: int, avatar_url: str) -> BytesIO:
-    card = Image.new('RGBA', (WIDTH, HEIGHT), (0, 0, 0, 0))
+                       rank: int, avatar_url: str, rank_name='Novice',
+                       next_rank_name=None, next_rank_level=None) -> BytesIO:
+    card = _artwork().copy()
+    panel = Image.new('RGBA', card.size)
+    draw = ImageDraw.Draw(panel)
+    draw.rounded_rectangle((30, 25, 658, 455), radius=22,
+                           fill=(5, 10, 29, 238), outline='#8673d1', width=2)
+    card = Image.alpha_composite(card, panel)
     draw = ImageDraw.Draw(card)
-
-    # Background: dark cyberpunk gradient, same family as card_gen.py
-    for y in range(HEIGHT):
-        t = y / HEIGHT
-        r = int(10 + 15 * math.sin(t * math.pi))
-        g = int(8 + 8 * t)
-        b = int(35 + 55 * math.sin(t * math.pi * 0.8))
-        draw.line([(0, y), (WIDTH, y)], fill=(r, g, b, 255))
-
-    overlay = Image.new('RGBA', (WIDTH, HEIGHT), (0, 0, 0, 0))
-    o_draw = ImageDraw.Draw(overlay)
-    o_draw.rounded_rectangle([8, 8, WIDTH - 8, HEIGHT - 8], radius=28, fill=(255, 255, 255, 12))
-    card = Image.alpha_composite(card, overlay)
-    draw = ImageDraw.Draw(card)
-
-    # Neon border
-    draw.rounded_rectangle([4, 4, WIDTH - 4, HEIGHT - 4], radius=30, outline=(0, 191, 255, 160), width=3)
-
-    font_name = _load_font(46)
-    font_label = _load_font(20)
-    font_rank = _load_font(30)
-    font_level = _load_font(26)
-
-    # Avatar with glow, left side
-    av_size = 160
-    av_x, av_y = 45, (HEIGHT - av_size) // 2
+    draw.line((52, 57, 81, 57), fill='#42eaff', width=4)
+    draw.text((96, 41), 'DCORE / PLAYER PROFILE', font=_font(22), fill='#c6d6ff')
+    # Avatar has a visible branded fallback when Discord CDN is unavailable.
+    avatar_size = 100
     try:
-        av_img = _fetch_avatar(avatar_url, av_size)
-        mask = Image.new('L', (av_size, av_size), 0)
-        ImageDraw.Draw(mask).ellipse((0, 0, av_size, av_size), fill=255)
-
-        glow = Image.new('RGBA', (av_size + 20, av_size + 20), (0, 0, 0, 0))
-        ImageDraw.Draw(glow).ellipse([0, 0, av_size + 20, av_size + 20], fill=(0, 255, 200, 90))
-        glow = glow.filter(ImageFilter.GaussianBlur(radius=10))
-
-        card.paste(glow, (av_x - 10, av_y - 10), glow)
-        card.paste(av_img, (av_x, av_y), mask)
-        draw.ellipse([av_x, av_y, av_x + av_size, av_y + av_size], outline=(0, 255, 200, 220), width=4)
-    except Exception as e:
-        print(f"Rank card avatar error: {e}")
-
-    # Rank badge, top-right
-    rank_text = f"#{rank}"
-    badge_w, badge_h = 110, 56
-    bx, by = WIDTH - badge_w - 35, 30
-    draw.rounded_rectangle([bx, by, bx + badge_w, by + badge_h], radius=16, fill=(0, 20, 40, 200), outline=(0, 191, 255, 220), width=2)
-    rank_bbox = draw.textbbox((0, 0), rank_text, font=font_rank)
-    rw = rank_bbox[2] - rank_bbox[0]
-    draw.text((bx + (badge_w - rw) // 2, by + 10), rank_text, font=font_rank, fill=(255, 255, 255, 255))
-    draw.text((bx + 8, by + badge_h + 4), "SERVER RANK", font=ImageFont.load_default(), fill=(150, 200, 255, 200))
-
-    text_x = av_x + av_size + 40
-
-    # Username
-    display_name = username[:22]
-    draw.text((text_x, 45), display_name, font=font_name, fill=(255, 255, 255, 255))
-
-    # Level pill
-    level_text = f"LEVEL {level}"
-    lvl_bbox = draw.textbbox((0, 0), level_text, font=font_level)
-    lvl_w = lvl_bbox[2] - lvl_bbox[0]
-    pill_pad = 18
-    pill_x, pill_y = text_x, 110
-    draw.rounded_rectangle(
-        [pill_x, pill_y, pill_x + lvl_w + pill_pad * 2, pill_y + 44],
-        radius=22, fill=(0, 255, 170, 40), outline=(0, 255, 170, 220), width=2
-    )
-    draw.text((pill_x + pill_pad, pill_y + 8), level_text, font=font_level, fill=(0, 255, 170, 255))
-
-    # XP progress bar
-    bar_x, bar_y = text_x, 180
-    bar_w, bar_h = 480, 28
-    draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w, bar_y + bar_h], radius=14, fill=(255, 255, 255, 25))
-
-    progress = max(0.0, min(1.0, current_xp / max_xp)) if max_xp else 0.0
-    fill_w = int(bar_w * progress)
-    if fill_w > 0:
-        for i in range(fill_w):
-            t = i / bar_w
-            r = int(0 + 0 * t)
-            g = int(255 - 60 * t)
-            b = int(200 + 55 * t)
-            draw.line([(bar_x + i, bar_y), (bar_x + i, bar_y + bar_h)], fill=(r, g, b, 255))
-        draw.rounded_rectangle([bar_x, bar_y, bar_x + bar_w, bar_y + bar_h], radius=14, outline=(0, 255, 200, 200), width=2)
-
-    xp_text = f"{current_xp:,} / {max_xp:,} XP"
-    draw.text((bar_x, bar_y + bar_h + 8), xp_text, font=font_label, fill=(200, 220, 255, 230))
-
+        avatar = _fetch_avatar(avatar_url, avatar_size)
+    except Exception:
+        log.debug('Avatar unavailable; using DCORE crest', exc_info=True)
+        avatar = _crest().copy()
+    mask = Image.new('L', (avatar_size, avatar_size), 0)
+    ImageDraw.Draw(mask).ellipse((0, 0, 99, 99), fill=255)
+    draw.ellipse((49, 88, 157, 196), fill='#161e42', outline='#46e5ff', width=3)
+    card.paste(avatar, (53, 92), mask)
+    draw.text((177, 91), str(username), font=_fit_font(draw, str(username), 33, 450), fill='#f2f8ff')
+    label = f'GLOBAL POSITION  #{rank:,}'
+    draw.text((179, 142), label, font=_fit_font(draw, label, 20, 446), fill='#95c2ed')
+    draw.text((49, 203), f'LEVEL {level}',
+              font=_fit_font(draw, f'LEVEL {level}', 65, 360, True), fill='#e9faff')
+    card.alpha_composite(_crest(), (523, 196))
+    draw.text((54, 280), str(rank_name).upper(),
+              font=_fit_font(draw, str(rank_name).upper(), 24, 500), fill='#ffda83')
+    progress = min(1.0, max(0.0, current_xp / max_xp)) if max_xp > 0 else 0.0
+    draw.rounded_rectangle((54, 327, 629, 347), radius=10, fill='#252945')
+    # Clip the fill to the bar, including very small amounts of XP.
+    if progress > 0:
+        fill = Image.new('RGBA', (575, 20), '#44e1f4')
+        clip = Image.new('L', (575, 20), 0)
+        ImageDraw.Draw(clip).rounded_rectangle((0, 0, 574, 19), radius=10, fill=255)
+        ImageDraw.Draw(clip).rectangle((int(575 * progress), 0, 575, 20), fill=0)
+        card.paste(fill, (54, 327), clip)
+    label = f'{current_xp:,} / {max_xp:,} XP  /  {progress:.0%}'
+    draw.text((54, 360), label, font=_fit_font(draw, label, 21, 575), fill='#c6dcf7')
+    remaining = max(0, max_xp - current_xp)
+    label = f'{remaining:,} XP TO LEVEL {level + 1}'
+    draw.text((54, 398), label, font=_fit_font(draw, label, 17, 575), fill='#8fcee9')
+    milestone = (f'NEXT RANK: {next_rank_name.upper()} / LEVEL {next_rank_level}'
+                 if next_rank_name and next_rank_level else 'HIGHEST RANK UNLOCKED')
+    draw.text((54, 425), milestone, font=_fit_font(draw, milestone, 16, 575), fill='#c1a6f2')
     output = BytesIO()
-    card.save(output, format='PNG')
+    card.convert('RGB').save(output, format='PNG', optimize=True)
     output.seek(0)
     return output

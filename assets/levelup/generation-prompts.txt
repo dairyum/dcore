@@ -1,0 +1,10 @@
+DCORE level-up artwork — generated with imagegen
+
+Background:
+Create an elaborate premium sci-fi gaming LEVEL-UP celebration card background for DCORE, panoramic 2.5:1. Precisely match reference robot mascot: violet and black armored helmet with tall pointed fins, luminous cyan almond eyes and D chest emblem. RIGHT 40 percent: triumphant waist-up mascot raising a glowing GOLD AND CYAN STAR-CREST TROPHY, surrounded by rising violet energy rings, cyan sparks, gold confetti shards and subtle upward arrow holograms. Celebratory achievement unlock scene, confident friendly heroic pose, gorgeous glossy polished metal, dramatic premium 3D game art. LEFT 55 percent: calm nearly empty midnight navy for later dynamic username, new level and XP overlay. Around edges only a substantial ornate angular cyan and violet HUD frame, fine cosmic stars and light streaks. Strong sense of accomplishment, rich and impressive, not minimalist. No text, numbers, captions, watermark or logos other than the D on mascot. Full rectangular illustration, not mockup.
+
+Achievement emoji:
+Create one bold square Discord achievement emoji for DCORE level-ups: a large luxurious GOLD FIVE-POINT STAR inside a PURPLE METALLIC RANK CREST, cyan luminous edging, short stylized angular armored wings and a small cyan upward chevron. Match reference violet metallic armor/cyan glow palette, do not draw mascot face. Premium stylized 3D gaming badge with very few large shapes, strong silhouette readable at 24px. Centered fills 88 percent of square. Actual alpha transparent background. No background frame or hexagon, no text, no numbers, no watermark, no glow outside silhouette.
+
+References: dashboard/public/hero_clean.png and dashboard/public/logo.png.
+Original generated images preserved in source/. Production artwork resized to 1200 x 480; emoji resized to 128 x 128.

@@ -1,0 +1,10 @@
+Generated with the built-in image generation tool for DCORE.
+
+starlight-poster.png
+Original game art for the DCORE mining room. Crisp orthographic overhead 2D retro RPG pixel art, midnight indigo, steel blue and mint cyan palette. Transparent PNG background all around silhouette. Hard pixel edges, no external shadow, no blur, no floor, no text, no logos. Centered object with modest padding. A square framed wall poster with a violet ringed planet, two mint stars, dark purple space and an amber border. Straight-on orthographic wall prop for a top-down scene. Single clean poster.
+
+aurora-lamp.png
+Original game art for the DCORE mining room. Crisp orthographic overhead 2D retro RPG pixel art, midnight indigo, steel blue and mint cyan palette. Transparent PNG background all around silhouette. Hard pixel edges, no external shadow, no blur, no floor, no text, no logos. Centered object with modest padding. A single tiny horizontal strip light on a steel mounting rail, several high-contrast cyan and violet lights, seen straight on for wall placement in an overhead room. Wide narrow sprite, roughly 3:1 width to height. Ends squared, minimal details.
+
+foundry-desk.png
+Original game art for the DCORE mining room. Crisp orthographic overhead 2D retro RPG pixel art, midnight indigo, steel blue and mint cyan palette. Transparent PNG background all around silhouette. Hard pixel edges, no external shadow, no blur, no floor, no text, no logos. Centered object with modest padding. A wide low workbench replacement, isolated with nothing on top. Strictly horizontal vintage industrial workbench as seen in an overhead 2D RPG interior with its top visible and a small front lip and support legs, roughly four times as wide as tall. Flat gray-violet work surface, thin cyan edge inlay, industrial dark bronze corner caps. Keep the center of the counter visually quiet for a separate computer sprite. No accessories, nothing on the desk.

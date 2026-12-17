@@ -1,4 +1,5 @@
-﻿# cogs/deposit/base.py - Clase base para depositos
+﻿from tools.operation_receipts import receipt_view, record_operation
+# cogs/deposit/base.py - Clase base para depositos
 import asyncio
 import logging
 import os
@@ -46,7 +47,7 @@ class BaseDeposit(ABC):
             )
         )
 
-    async def notify_user(self, user_id: str, symbol: str, amount: float, token_info: dict, extra: str = ""):
+    async def notify_user(self, user_id: str, symbol: str, amount: float, token_info: dict, extra: str = "", tx_id=None):
         """Notifica al usuario del deposito"""
         try:
             user = await self.bot.fetch_user(int(user_id))
@@ -60,7 +61,18 @@ class BaseDeposit(ABC):
             embed.description = f"### +{amount:.{precision}f} {symbol}"
             if extra:
                 embed.add_field(name="Details", value=extra, inline=False)
-            await user.send(embed=embed)
+            network = getattr(self, "blockchain", None) or token_info.get("blockchain") or self.__class__.__module__.rsplit(".", 1)[-1]
+            if network == "basechain":
+                network = "base"
+            view = None
+            if getattr(self.bot, "db", None) is not None:
+                try:
+                    reference = await record_operation(self.bot, user_id, "deposit", network, symbol,
+                                                       amount, "credited", tx_id)
+                    view = receipt_view(reference)
+                except Exception:
+                    log.exception("Could not store deposit receipt for %s", user_id)
+            await user.send(embed=embed, **({"view": view} if view else {}))
         except Exception as e:
             log.warning(f"Could not notify user {user_id}: {e}")
 

@@ -7,6 +7,10 @@ import os
 import sys
 import logging
 import random
+import math
+from typing import Literal
+import hashlib
+from uuid import uuid4
 import re
 import ssl
 import certifi
@@ -16,6 +20,16 @@ from dotenv import load_dotenv
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from price import get_token_price
 from cogs.mine import create_onchain_tx
+from tools.help_branding import DASHBOARD_URL, SUPPORT_URL
+from tools.nft_gallery import GalleryMedia, PAGE_SIZE as GALLERY_PAGE_SIZE, listing_price
+from tools.nft_deposits import NFTDeposits, VAULT, inventory_query
+from tools.novopangea import NovoPangea, LaunchReminderButton
+from tools.holder_roles import HolderRoles, validate_role
+from tools.alert_digest import enqueue_digest
+from tools.nft_actions import (
+    GiftRecipient, NFTActionError, RaffleJoin, StoreBuy, StorePanel, asset_ids,
+    confirm as confirm_nft_action, transaction as nft_transaction,
+)
 
 load_dotenv()
 
@@ -30,7 +44,7 @@ except ImportError:
 
 ssl_context = ssl.create_default_context(cafile=certifi.where())
 
-WAX_ACCOUNT = "tempestgame1"
+WAX_ACCOUNT = VAULT
 WAX_NFT_CONTRACT = "atomicassets"
 WAX_PRIVATE_KEY = os.getenv("WAX_PRIVATE_KEY", "")
 
@@ -41,7 +55,7 @@ WAX_PRIVATE_KEY = os.getenv("WAX_PRIVATE_KEY", "")
 NFT_BLOCKED_COLLECTIONS = [c.strip() for c in os.getenv("NFT_BLOCKED_COLLECTIONS", "").split(",") if c.strip()]
 
 
-async def _load_blocked_collections(db) -> list:
+async def _load_blocked_collections(db, *, strict=False) -> list:
     """Load blocked collections from DB, merging with env var defaults."""
     try:
         loop = asyncio.get_event_loop()
@@ -54,6 +68,8 @@ async def _load_blocked_collections(db) -> list:
             db_collections = [c for c in doc["collections"] if c.strip()]
             return list(dict.fromkeys(env_collections + db_collections))
     except Exception as e:
+        if strict:
+            raise NFTActionError("Deposit checks are temporarily unavailable. Try again later.") from e
         logger.warning(f"Could not load blocked collections from DB: {e}")
     return NFT_BLOCKED_COLLECTIONS
 
@@ -75,79 +91,10 @@ WAX_NFT_RPC = [
     "https://aa.neftyblocks.com/atomicassets/v1",
 ]
 
-DEPOSIT_TIMEOUT_MINUTES = 5
-VERIFICATION_INTERVAL = 30
-
-# Only transfers newer than this count toward "pending deposit" matching —
-# without it, every 60s poll re-scanned the account's last ~100 lifetime
-# transfers (including deposits from months ago, long since claimed or
-# withdrawn) and logged them as "pending", which was pure noise since a real
-# deposit is only ever valid for DEPOSIT_TIMEOUT_MINUTES anyway.
-NFT_TRANSFER_LOOKBACK_SECONDS = 30 * 60
-
-# An RPC that just failed (timeout, DNS failure, 5xx) is skipped for this
-# long on the NEXT call instead of being retried first every single time —
-# one dead endpoint in the list no longer means paying its full timeout on
-# every collection, every 60s poll, forever. It's still retried after the
-# cooldown in case it comes back.
-RPC_FAIL_COOLDOWN_SECONDS = 300
-_rpc_cooldown_until = {}
-
-
-def _rpc_candidates(rpc_list):
-    """Same endpoints, healthy ones first — a recently-failed endpoint is
-    pushed to the back instead of removed, so it's naturally retried once
-    every other endpoint has also been tried (or once its cooldown expires)."""
-    import time
-    now = time.time()
-    ready = [r for r in rpc_list if _rpc_cooldown_until.get(r, 0) <= now]
-    cooling = [r for r in rpc_list if _rpc_cooldown_until.get(r, 0) > now]
-    return ready + cooling
-
-
-def _rpc_mark_failed(rpc):
-    import time
-    _rpc_cooldown_until[rpc] = time.time() + RPC_FAIL_COOLDOWN_SECONDS
-
-
-def _rpc_mark_ok(rpc):
-    _rpc_cooldown_until.pop(rpc, None)
-
 EMBED_COLOR = discord.Color.from_rgb(255, 20, 147)
 SUCCESS_COLOR = discord.Color.from_rgb(87, 242, 135)
 ERROR_COLOR = discord.Color.from_rgb(255, 107, 107)
 WARNING_COLOR = discord.Color.from_rgb(255, 193, 7)
-
-
-def generate_memo(length: int = 8) -> str:
-    return ''.join([str(random.randint(0, 9)) for _ in range(length)])
-
-
-def format_time_remaining(seconds: float) -> str:
-    total_seconds = int(seconds)
-    days = total_seconds // (24 * 3600)
-    total_seconds %= (24 * 3600)
-    hours = total_seconds // 3600
-    total_seconds %= 3600
-    minutes = total_seconds // 60
-    secs = total_seconds % 60
-
-    time_parts = []
-    if days > 0:
-        time_parts.append(f"{days} day{'s' if days != 1 else ''}")
-    if hours > 0:
-        time_parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
-    if minutes > 0:
-        time_parts.append(f"{minutes} minute{'s' if minutes != 1 else ''}")
-    if secs > 0 or (days == 0 and hours == 0 and minutes == 0):
-        time_parts.append(f"{secs} second{'s' if secs != 1 else ''}")
-
-    if len(time_parts) == 1:
-        return time_parts[0]
-    elif len(time_parts) == 2:
-        return f"{time_parts[0]} and {time_parts[1]}"
-    else:
-        return f"{time_parts[0]}, {time_parts[1]}, and {time_parts[2]}"
 
 
 def parse_airdrop_duration(duration_str: str) -> int:
@@ -160,306 +107,11 @@ def parse_airdrop_duration(duration_str: str) -> int:
     return value * {'s': 1, 'm': 60, 'h': 3600}[unit]
 
 
-class NFTDepositManager:
-    """Generates the deposit memo and shows it immediately — no extra
-    button click needed — then polls in the background and follows up
-    on the same ctx once something arrives (or times out)."""
-
-    def __init__(self, bot, ctx: commands.Context, user_id: str, db, blocked_collections: list):
-        self.bot = bot
-        self.ctx = ctx
-        self.user_id = user_id
-        self.db = db
-        self.blocked_collections = blocked_collections
-
-    async def _get_blocked_collections(self) -> list:
-        """Dynamically load blocked collections, merging DB and env."""
-        return await _load_blocked_collections(self.db)
-
-    async def start(self):
-        loop = asyncio.get_event_loop()
-        pending = await loop.run_in_executor(
-            None,
-            lambda: self.db['nft_pending_deposits'].find_one({
-                'user_id': self.user_id,
-                'status': 'pending'
-            })
-        )
-
-        if pending:
-            expiration = datetime.fromisoformat(pending['expiration_time'])
-            now = datetime.now(timezone.utc)
-            if expiration > now:
-                remaining = (expiration - now).total_seconds()
-                memo = pending['memo']
-                embed = discord.Embed(
-                    title="📥 NFT Deposit (still pending)",
-                    description=(
-                        f"You already have an active deposit memo — send your NFT(s) from "
-                        f"**any WAX wallet** to:\n **`{WAX_ACCOUNT}`**\n\n"
-                        f"**Memo:** **`{memo}`**\n\n"
-                        f"⏳ Time left: **{format_time_remaining(remaining)}**"
-                    ),
-                    color=discord.Color.gold(),
-                    timestamp=datetime.now(timezone.utc)
-                )
-                embed.set_footer(text="Checking automatically...")
-                await self.ctx.send(embed=embed, ephemeral=True)
-                return
-            else:
-                await loop.run_in_executor(
-                    None,
-                    lambda: self.db['nft_pending_deposits'].delete_many({
-                        'user_id': self.user_id,
-                        'status': 'pending'
-                    })
-                )
-
-        memo = generate_memo()
-        expiration_time = datetime.now(timezone.utc) + timedelta(minutes=DEPOSIT_TIMEOUT_MINUTES)
-
-        await loop.run_in_executor(
-            None,
-            lambda: self.db['nft_pending_deposits'].update_one(
-                {'user_id': self.user_id},
-                {'$set': {
-                    'memo': memo,
-                    'bot_wax_address': WAX_ACCOUNT,
-                    'expiration_time': expiration_time.isoformat(),
-                    'status': 'pending'
-                }},
-                upsert=True
-            )
-        )
-
-        logger.info(f"Generated deposit memo {memo} for user {self.user_id}")
-
-        embed = discord.Embed(
-            title="📥 NFT Deposit",
-            description=(
-                f"Send your NFT(s) from **any WAX wallet** to:\n"
-                f" **`{WAX_ACCOUNT}`**\n\n"
-                f"**Memo:** **`{memo}`**\n\n"
-                f"You have **{DEPOSIT_TIMEOUT_MINUTES} minutes** to send it.\n\n"
-                f"🌐 **Any WAX collection accepted** — mix and match, this vault isn't picky.\n\n"
-                f"⚠️ Use the exact 8-digit memo above — that's how we know it's yours, no matter which wallet you send from.\n"
-                f"⚠️ You can send more than one NFT in the same transfer."
-            ),
-            color=discord.Color.gold(),
-            timestamp=datetime.now(timezone.utc)
-        )
-        embed.set_footer(text="Checking automatically...")
-
-        await self.ctx.send(embed=embed, ephemeral=True)
-
-        self.bot.loop.create_task(self.verify_deposit(self.user_id, memo))
-
-    async def verify_deposit(self, user_id: str, memo: str):
-        await asyncio.sleep(VERIFICATION_INTERVAL)
-        max_attempts = (DEPOSIT_TIMEOUT_MINUTES * 60) // VERIFICATION_INTERVAL
-        loop = asyncio.get_event_loop()
-
-        for attempt in range(max_attempts):
-            try:
-                pending = await loop.run_in_executor(
-                    None,
-                    lambda: self.db['nft_pending_deposits'].find_one({
-                        'user_id': user_id,
-                        'memo': memo,
-                        'status': 'pending'
-                    })
-                )
-
-                if not pending:
-                    logger.info(f"No pending deposit found for user {user_id}")
-                    return
-
-                blocked_collections = await self._get_blocked_collections()
-
-                deposited_assets = []
-                blocked_assets = []
-
-                # One query, no collection AND no sender filter — like the
-                # WAX token deposit system, the memo alone identifies whose
-                # deposit this is. The user can send from whichever WAX
-                # wallet actually holds the NFT; nothing here needs to know
-                # or match that address in advance.
-                transfers = None
-                for rpc in _rpc_candidates(WAX_NFT_RPC):
-                    try:
-                        url = f'{rpc}/transfers?recipient={WAX_ACCOUNT}&memo={memo}&page=1&limit=50'
-                        async with aiohttp.ClientSession(
-                            connector=aiohttp.TCPConnector(ssl=ssl_context),
-                            timeout=aiohttp.ClientTimeout(total=20)
-                        ) as session:
-                            async with session.get(url) as response:
-                                if response.status == 200:
-                                    data = await response.json()
-                                    if data and 'data' in data:
-                                        _rpc_mark_ok(rpc)
-                                        transfers = data['data']
-                                        break
-                                _rpc_mark_failed(rpc)
-                    except Exception as e:
-                        logger.warning(f"NFT deposit verification error on {rpc}: {e}")
-                        _rpc_mark_failed(rpc)
-                        continue
-
-                for transfer in (transfers or []):
-                    if not (transfer['recipient_name'] == WAX_ACCOUNT and
-                            transfer['memo'] == memo):
-                        continue
-
-                    for asset in transfer.get('assets', []):
-                        asset_id = asset.get('asset_id')
-                        if not asset_id:
-                            continue
-
-                        template_id = str(asset.get('template', {}).get('template_id', '0'))
-                        nft_name = asset.get('name', 'Unnamed NFT')
-                        collection = asset.get('collection', {}).get('collection_name', 'unknown')
-                        collection_display = asset.get('collection', {}).get('name') or collection
-
-                        if collection in blocked_collections:
-                            # The on-chain transfer already happened — there's
-                            # no undoing that — so this still gets a record
-                            # (status "blocked", no user_id/ownership) instead
-                            # of vanishing with zero trace. An admin can
-                            # unblock the collection or hand it back manually.
-                            logger.warning(f"NFT {asset_id} from blocked collection {collection} received, not assigned to a user")
-                            await loop.run_in_executor(
-                                None,
-                                lambda: self.db['user_nfts'].update_one(
-                                    {"asset_id": str(asset_id)},
-                                    {"$set": {
-                                        'asset_id': str(asset_id),
-                                        'name': nft_name,
-                                        'collection': collection,
-                                        'collection_display': collection_display,
-                                        'status': 'blocked',
-                                        'deposited_at': datetime.now(timezone.utc).isoformat(),
-                                        'attempted_by': user_id,
-                                        'deposit_memo': memo,
-                                    }},
-                                    upsert=True
-                                )
-                            )
-                            blocked_assets.append({'name': nft_name, 'collection': collection_display})
-                            continue
-
-                        already_deposited = await loop.run_in_executor(
-                            None,
-                            lambda aid=str(asset_id): self.db['user_nfts'].find_one({"asset_id": aid})
-                        )
-
-                        if already_deposited:
-                            logger.info(f"NFT {asset_id} already deposited, skipping")
-                            continue
-
-                        nft_data = {
-                            'asset_id': str(asset_id),
-                            'template_id': template_id,
-                            'name': nft_name,
-                            'collection': collection,
-                            'collection_display': collection_display,
-                            'image': (asset.get('data') or {}).get('img') or (asset.get('data') or {}).get('image'),
-                            'deposited_at': datetime.now(timezone.utc).isoformat(),
-                            'user_id': user_id,
-                            'status': 'deposited',
-                            'deposit_memo': memo
-                        }
-
-                        await loop.run_in_executor(
-                            None,
-                            lambda: self.db['user_nfts'].update_one(
-                                {"asset_id": str(asset_id)},
-                                {"$set": nft_data},
-                                upsert=True
-                            )
-                        )
-
-                        deposited_assets.append(nft_data)
-                        logger.info(f"NFT deposited: User={user_id}, Asset={asset_id}, Collection={collection}")
-
-                if deposited_assets:
-                    wallet_cog = self.bot.get_cog("NFTWallet")
-                    if wallet_cog:
-                        await wallet_cog._sync_user_nft_roles(user_id)
-                        for nft_data in deposited_assets:
-                            await wallet_cog._log_nft_deposit(nft_data, user_id)
-
-                if deposited_assets or blocked_assets:
-                    await loop.run_in_executor(
-                        None,
-                        lambda: self.db['nft_pending_deposits'].update_one(
-                            {'user_id': user_id, 'memo': memo},
-                            {'$set': {'status': 'completed'}}
-                        )
-                    )
-
-                    try:
-                        count = len(deposited_assets)
-                        if count == 0:
-                            msg = "🚫 **Nothing credited.** Every NFT in that transfer was from a blocked collection."
-                        elif count == 1:
-                            a = deposited_assets[0]
-                            msg = (
-                                f"✅ **Deposit complete!**\n\n"
-                                f"📦 {a['name']}\n"
-                                f"🏷️ Asset: `{a['asset_id']}`\n"
-                                f"📁 Collection: **{a['collection_display']}**"
-                            )
-                        else:
-                            lines = [f"✅ **{count} NFTs deposited!**\n"]
-                            for a in deposited_assets[:10]:
-                                lines.append(f"📦 {a['name']} — `{a['asset_id']}` ({a['collection_display']})")
-                            if count > 10:
-                                lines.append(f"...and {count - 10} more")
-                            msg = "\n".join(lines)
-
-                        if blocked_assets:
-                            msg += (
-                                f"\n\n🚫 {len(blocked_assets)} NFT(s) came from a blocked collection — "
-                                f"they arrived but were **not** credited to you. Contact an admin."
-                            )
-
-                        await self.ctx.send(msg, ephemeral=True)
-                    except Exception as e:
-                        logger.error(f"Error sending followup: {e}")
-
-                    return
-
-            except Exception as e:
-                logger.error(f"Error verifying deposit (attempt {attempt + 1}): {e}")
-                await asyncio.sleep(VERIFICATION_INTERVAL)
-                continue
-
-            await asyncio.sleep(VERIFICATION_INTERVAL)
-
-        await loop.run_in_executor(
-            None,
-            lambda: self.db['nft_pending_deposits'].delete_one({'user_id': user_id, 'memo': memo})
-        )
-        logger.info(f"Deposit timeout for user {user_id} with memo {memo}")
-
-        try:
-            await self.ctx.send(
-                f"⏰ **Timed out.** No deposit seen within {DEPOSIT_TIMEOUT_MINUTES} minutes — try again.",
-                ephemeral=True
-            )
-        except Exception as e:
-            logger.error(f"Error sending timeout message: {e}")
-
-
 IPFS_GATEWAY = "https://ipfs.io/ipfs/"
 
 
 def _nft_image(nft_data: dict):
-    """Both deposit paths store the asset's image slightly differently —
-    the interactive one under 'image', the background poller under the raw
-    asset blob's nested data.data.img — so check both instead of picking one
-    and missing half. AtomicAssets stores images as bare IPFS CIDs, not full
-    URLs, so a plain CID needs a gateway prefix before Discord can render it."""
+    """Support normalized images and raw assets from older deposits."""
     img = nft_data.get('image')
     if not img:
         raw = nft_data.get('data') or {}
@@ -474,8 +126,9 @@ class NFTBalancePaginationView(View):
     vertical list — same first/prev/page/next/last pattern as ,bals and
     /supported, plus a thumbnail so a page isn't just a wall of text."""
 
-    def __init__(self, ctx, nfts: list, per_page: int = 9):
+    def __init__(self, ctx, nfts: list, per_page: int = 9, *, cog=None):
         super().__init__(timeout=180)
+        self.cog = cog
         self.ctx = ctx
         self.nfts = nfts
         self.per_page = per_page
@@ -513,6 +166,22 @@ class NFTBalancePaginationView(View):
     def get_embed_for_page(self, page: int) -> discord.Embed:
         start = page * self.per_page
         page_nfts = self.nfts[start:start + self.per_page]
+
+        if self.cog:
+            for item in list(self.children):
+                if isinstance(item, discord.ui.Select):
+                    self.remove_item(item)
+            options = [discord.SelectOption(label=str(n.get("name") or "NFT")[:100],
+                                            value=str(n["asset_id"]),
+                                            description=str(n.get("status", "unknown"))[:100])
+                       for n in page_nfts if n.get("asset_id")]
+            if options:
+                picker = discord.ui.Select(placeholder="Open an NFT…", options=options, row=1)
+                async def open_card(interaction):
+                    if await self._check_user(interaction):
+                        await self.cog._open_owned_nft(interaction, picker.values[0])
+                picker.callback = open_card
+                self.add_item(picker)
 
         pending_count = sum(1 for n in self.nfts if n.get("status") == "pending_claim")
 
@@ -587,12 +256,19 @@ class NFTMarketPaginationView(View):
     """Browsing the marketplace isn't gated to one user like /nft balance —
     anyone can page through active listings, so there's no _check_user here."""
 
-    def __init__(self, listings: list, per_page: int = 6):
+    def __init__(self, collection, query: dict, count: int, per_page: int = 6, *, store=None):
         super().__init__(timeout=180)
-        self.listings = listings
+        self.collection = collection
+        self.query = query
+        self.count = count
+        self.store = store
+        self.page_lock = asyncio.Lock()
         self.per_page = per_page
         self.current_page = 0
-        self.total_pages = max(1, (len(listings) + per_page - 1) // per_page)
+        self.total_pages = max(1, (count + per_page - 1) // per_page)
+        self.page_starts = {0: None}
+        if store:
+            return  # Store controls depend on the currently visible listings.
 
         self.prev_btn = Button(emoji="◀️", style=discord.ButtonStyle.secondary, disabled=True)
         self.prev_btn.callback = self.prev_page
@@ -610,12 +286,57 @@ class NFTMarketPaginationView(View):
         self.next_btn.disabled = self.current_page >= self.total_pages - 1
         self.page_btn.label = f"{self.current_page + 1}/{self.total_pages}"
 
-    def get_embed_for_page(self, page: int) -> discord.Embed:
-        start = page * self.per_page
-        page_listings = self.listings[start:start + self.per_page]
+    async def _page_listings(self, page):
+        while True:
+            anchor = self.page_starts[page]
+            query = self.query
+            if anchor:
+                stamp, row_id = anchor
+                older = [{"listed_at": stamp, "_id": {"$lt": row_id}}]
+                if stamp is not None:
+                    older.extend([{"listed_at": {"$lt": stamp}}, {"listed_at": None}])
+                    if isinstance(stamp, datetime):
+                        older.append({"listed_at": {"$type": "string"}})
+                query = {"$and": [query, {"$or": older}]}
+            page_listings = await asyncio.to_thread(
+                lambda: list(self.collection.find(query)
+                             .sort([("listed_at", -1), ("_id", -1)])
+                             .limit(self.per_page + 1))
+            )
+            if page_listings or not page:
+                break
+            # Listings can sell between clicking Next and fetching the page.
+            page -= 1
+        more = len(page_listings) > self.per_page
+        page_listings = page_listings[:self.per_page]
+        self.current_page = page
+        if more:
+            last = page_listings[-1]
+            self.page_starts[page + 1] = (last.get("listed_at"), last["_id"])
+        self.total_pages = max(page + 2, (self.count + self.per_page - 1) // self.per_page) if more else page + 1
+        return page_listings
 
+    async def store_page(self, page):
+        listings = await self._page_listings(page)
+        cog, store = self.store
+        self.clear_items()
+        if listings:
+            self.add_item(StoreBuy(cog, listings))
+        if self.current_page > 0:
+            previous = Button(label="Previous", row=1)
+            previous.callback = self.prev_page
+            self.add_item(previous)
+        if self.current_page + 1 < self.total_pages:
+            following = Button(label="Next", row=1)
+            following.callback = self.next_page
+            self.add_item(following)
+        return await cog._store_payload(listings, store, self.current_page, self.total_pages)
+
+    async def get_embed_for_page(self, page: int) -> discord.Embed:
+        page_listings = await self._page_listings(page)
+        self._update_buttons()
         embed = discord.Embed(
-            title=f"🛒 NFT Marketplace ({len(self.listings)} listed)",
+            title=f"🛒 NFT Marketplace ({self.count} listed)",
             description="Buy with `/nft buy <asset_id>` — sell yours with `/nft sell`.",
             color=EMBED_COLOR,
             timestamp=datetime.now(timezone.utc)
@@ -634,34 +355,38 @@ class NFTMarketPaginationView(View):
                     f"📁 {collection}\n"
                     f"💰 **{price} {token}**\n"
                     f"👤 <@{nft_data.get('user_id')}>\n"
-                    f"`{nft_data.get('asset_id')}`"
+                    f"`{nft_data.get('asset_id')}`" + (f" · Mint #{nft_data['mint']}" if nft_data.get("mint") else "")
                 ),
                 inline=True
             )
 
-        embed.set_footer(text=f"DTEMPEST NFT Market • Page {page + 1}/{self.total_pages}")
+        embed.set_footer(text=f"DTEMPEST NFT Market • Page {self.current_page + 1}/{self.total_pages}")
         return embed
 
-    async def _safe_edit(self, interaction: discord.Interaction):
-        embed = self.get_embed_for_page(self.current_page)
-        try:
-            await interaction.response.edit_message(embed=embed, view=self)
-        except discord.InteractionResponded:
-            await interaction.edit_original_response(embed=embed, view=self)
-        except discord.NotFound:
-            pass
+    async def _change_page(self, interaction: discord.Interaction, step: int):
+        await interaction.response.defer()
+        async with self.page_lock:
+            target = min(max(0, self.current_page + step), self.total_pages - 1)
+            file = None
+            try:
+                if self.store:
+                    embed, file = await self.store_page(target)
+                    await interaction.edit_original_response(embed=embed, view=self if self.children else None,
+                                                             attachments=[file] if file else [])
+                else:
+                    embed = await self.get_embed_for_page(target)
+                    await interaction.edit_original_response(embed=embed, view=self)
+            except discord.NotFound:
+                pass
+            finally:
+                if file:
+                    file.close()
 
     async def prev_page(self, interaction: discord.Interaction):
-        if self.current_page > 0:
-            self.current_page -= 1
-            self._update_buttons()
-            await self._safe_edit(interaction)
+        await self._change_page(interaction, -1)
 
     async def next_page(self, interaction: discord.Interaction):
-        if self.current_page < self.total_pages - 1:
-            self.current_page += 1
-            self._update_buttons()
-            await self._safe_edit(interaction)
+        await self._change_page(interaction, 1)
 
 
 class NFTBuyConfirmView(View):
@@ -755,10 +480,13 @@ class NFTWallet(commands.Cog):
         self.wallets = bot.wallets_collection
         self.nft_collections = bot.db['nft_collections'] if hasattr(bot, 'db') else None
         self.user_nfts = bot.db['user_nfts'] if hasattr(bot, 'db') else None
-        self.processed_nft_transfers = set()
-        self.last_checked_block = 0
         self._blocked_collections = NFT_BLOCKED_COLLECTIONS
-        self.check_nft_deposits.start()
+        self.novopangea = NovoPangea(bot, WAX_NFT_RPC, WAX_ACCOUNT)
+        self.gallery = GalleryMedia(self.novopangea.api)
+        self.holder_roles = HolderRoles(bot, self.novopangea)
+        self.deposits = NFTDeposits(bot.db, self.novopangea.api, self._irreversible_block)
+        self.nft_store_panel = StorePanel(self)
+        self.nft_raffle_panel = RaffleJoin(self)
         self.bot.loop.create_task(self._resume_nft_airdrops())
         logger.info("NFT Wallet System initialized — multi-collection (any WAX collection accepted)")
 
@@ -770,12 +498,23 @@ class NFTWallet(commands.Cog):
     def _is_bot_owner(self, user_id) -> bool:
         # discord.py's commands.is_owner() depends on bot.owner_id/owner_ids
         # being set (or falls back to whatever Discord's Developer Portal
-        # says owns the app), neither of which is configured here — same gap
-        # already fixed the same way for /healthcheck and friends elsewhere
-        # in this bot. Check against the actual owner IDs directly instead.
+        # says owns the app). Check the configured owner IDs directly instead.
         return str(user_id) == str(getattr(self.bot, "admin_id", "")) or str(user_id) == "1336351686167629967"
 
     async def cog_load(self):
+        await asyncio.to_thread(self.deposits.memos.indexes)
+        market_order = [("listed_at", -1), ("_id", -1)]
+        for fields in ((), ("collection",), ("list_token",), ("collection", "list_token"),
+                       ("store_guild",), ("user_id",)):
+            keys = [("status", 1), *((field, 1) for field in fields), *market_order]
+            await asyncio.to_thread(self.user_nfts.create_index, keys)
+        self.check_nft_deposits.start()
+        self.bot.add_dynamic_items(LaunchReminderButton)
+        self.novopangea_tick.start()
+        self.holder_role_tick.start()
+        self.novopangea_album_tick.start()
+        self.bot.add_view(self.nft_store_panel)
+        self.bot.add_view(self.nft_raffle_panel)
         self._blocked_collections = await _load_blocked_collections(self.bot.db)
         if self._blocked_collections:
             logger.info(f"NFT Wallet System loaded — blocked collections: {self._blocked_collections}")
@@ -783,7 +522,15 @@ class NFTWallet(commands.Cog):
             logger.info("NFT Wallet System loaded — no blocked collections, fully open")
 
     async def cog_unload(self):
+        self.novopangea_tick.cancel()
+        self.holder_role_tick.cancel()
+        self.novopangea_album_tick.cancel()
+        self.bot.remove_dynamic_items(LaunchReminderButton)
+        await self.holder_roles.close()
+        await self.novopangea.close()
         self.check_nft_deposits.cancel()
+        self.nft_store_panel.stop()
+        self.nft_raffle_panel.stop()
         logger.info("NFT Wallet System unloaded")
 
     async def _resume_nft_airdrops(self):
@@ -824,115 +571,50 @@ class NFTWallet(commands.Cog):
                 except Exception as e2:
                     logger.error(f"Failed to headlessly resolve orphaned NFT raffle: {e2}")
 
-    async def _make_api_call(self, url: str, payload: dict):
-        for rpc in _rpc_candidates(WAX_NFT_RPC):
-            try:
-                full_url = f"{rpc}{url}" if not url.startswith("http") else url
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-                    async with session.post(full_url, json=payload) as resp:
-                        if resp.status == 200:
-                            _rpc_mark_ok(rpc)
-                            return await resp.json()
-                        _rpc_mark_failed(rpc)
-            except Exception as e:
-                logger.warning(f"WAX API error on {rpc}: {e}")
-                _rpc_mark_failed(rpc)
-                continue
-        return None
+    async def _irreversible_block(self):
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6)) as session:
+            for rpc in WAX_TOKEN_RPC:
+                try:
+                    async with session.get(rpc + "/v1/chain/get_info", ssl=ssl_context) as response:
+                        response.raise_for_status()
+                        info = await response.json()
+                        if info.get("chain_id") == "1064487b3cd1a897ce03ae5b6a865651747e2e152090f99c1d19d44e01aea5a4":
+                            return int(info["last_irreversible_block_num"])
+                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError):
+                    continue
+        raise NFTActionError("WAX confirmation is temporarily unavailable. Your deposit will be checked again.")
 
-    async def _get_account_nfts(self, account: str, collection_filter: str = None):
-        endpoint = "/assets"
-        payload = {
-            "owner": account,
-            # No pagination here — if the bot's holdings in one collection
-            # ever exceeded this, older assets silently stopped showing up
-            # in the background reconciliation loop. The API accepts up to
-            # 1000/page (confirmed live), which comfortably covers even a
-            # single 100+ NFT deposit of the same template.
-            "limit": 1000,
-            "order": "desc",
-            "sort": "created"
-        }
-
-        if collection_filter:
-            payload["collection_name"] = collection_filter
-
-        for rpc in _rpc_candidates(WAX_NFT_RPC):
-            try:
-                url = f"{rpc}{endpoint}"
-                logger.debug(f"Querying NFT API: {url} with owner: {account}, collection: {collection_filter}")
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-                    async with session.get(url, params=payload) as resp:
-                        logger.debug(f"NFT API response status: {resp.status}")
-                        if resp.status == 200:
-                            data = await resp.json()
-                            if "data" in data:
-                                _rpc_mark_ok(rpc)
-                                logger.debug(f"Found {len(data['data'])} NFTs in account {account} via {rpc}")
-                                return data["data"]
-                        _rpc_mark_failed(rpc)
-            except Exception as e:
-                logger.warning(f"WAX NFT API error on {rpc}: {e}")
-                _rpc_mark_failed(rpc)
-                continue
-
-        logger.error("All NFT API endpoints failed")
-        return []
-
-    async def _get_nft_transfers(self, account: str, collection_filter: str = None):
-        endpoint = "/transfers"
-        payload = {
-            "recipient": account,
-            # Unlike /assets, this endpoint hard-caps at 100 (confirmed live —
-            # anything higher is a 400). Not a problem for a single large
-            # deposit though: one transfer of 100 NFTs is still just ONE
-            # transfer record here, however many assets it carries.
-            "limit": 100,
-            "order": "desc",
-            "sort": "created"
-        }
-
-        if collection_filter:
-            payload["collection_name"] = collection_filter
-
-        for rpc in _rpc_candidates(WAX_NFT_RPC):
-            try:
-                url = f"{rpc}{endpoint}"
-                logger.debug(f"Querying NFT Transfers API: {url}")
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
-                    async with session.get(url, params=payload) as resp:
-                        logger.debug(f"NFT Transfers API response status: {resp.status}")
-                        if resp.status == 200:
-                            data = await resp.json()
-                            if "data" in data:
-                                _rpc_mark_ok(rpc)
-                                return data["data"]
-                        _rpc_mark_failed(rpc)
-            except Exception as e:
-                logger.warning(f"WAX NFT transfers API error on {rpc}: {e}")
-                _rpc_mark_failed(rpc)
-                continue
-
-        logger.error("All NFT Transfers API endpoints failed")
-        return []
-
-    def _sync_update_nft(self, asset_id: str, data: dict):
-        if self.user_nfts is not None:
-            self.user_nfts.update_one({"asset_id": asset_id}, {"$set": data}, upsert=True)
-
-    def _sync_get_user(self, user_id: str):
-        return self.wallets.find_one({"user_id": user_id})
-
-    def _get_balance(self, wallet, token):
-        if not wallet:
-            return 0.0
-        return wallet.get(token, wallet.get('balances', {}).get(token, 0.0))
+    async def _get_nft_transfers(self, account):
+        return await self.novopangea.api("/transfers", {"recipient": account, "limit": 100,
+                                                       "order": "desc", "sort": "created"})
 
     def _sync_get_user_nfts(self, user_id: str):
-        if self.user_nfts is not None:
-            result = list(self.user_nfts.find({"user_id": user_id}))
-            return result if result else []
-        return []
+        return list(self.user_nfts.find(inventory_query(user_id)).sort("deposited_at", -1))
+
+    async def _scan_deposits(self, **kwargs):
+        blocked = await _load_blocked_collections(self.bot.db, strict=True)
+        self._blocked_collections = blocked
+        credited = await self.deposits.scan(blocked, **kwargs)
+        for nft in credited:
+            uid = nft["user_id"]
+            await self._notify_user(int(uid), nft["name"], nft["asset_id"], "Deposit")
+            await self._log_nft_deposit(nft, uid)
+        for uid in {nft["user_id"] for nft in credited}:
+            try:
+                await self._sync_user_nft_roles(uid)
+            except Exception:
+                logger.exception("Could not update roles after NFT deposit")
+        return credited
+
+    async def refresh_deposits(self):
+        # Show stored inventory even when an indexer is unavailable or catching up.
+        if self.deposits.lock.locked():
+            return False
+        try:
+            await asyncio.wait_for(self._scan_deposits(), timeout=12)
+            return True
+        except (NFTActionError, asyncio.TimeoutError):
+            return False
 
     def _sync_get_nft_by_asset(self, asset_id: str, user_id: str):
         if self.user_nfts is not None:
@@ -949,6 +631,9 @@ class NFTWallet(commands.Cog):
         if not PNYTELOPE_AVAILABLE:
             return {"success": False, "error": "pyntelope not installed"}
 
+        return await asyncio.to_thread(self._send_nft_atomic, asset_id, from_account, to_account, memo)
+
+    def _send_nft_atomic(self, asset_id: str, from_account: str, to_account: str, memo: str) -> dict:
         try:
             import pyntelope
 
@@ -1096,154 +781,69 @@ class NFTWallet(commands.Cog):
         except Exception as e:
             logger.debug(f"Could not DM buyer {buyer_id}: {e}")
 
+    async def _reconcile_nft_withdrawals(self):
+        pending = await asyncio.to_thread(lambda: list(self.user_nfts.find(
+            {"status": "withdraw_pending", "withdrawal_id": {"$exists": True}}
+        )))
+        by_recipient = {}
+        for nft in pending:
+            by_recipient.setdefault(nft["withdraw_to"], []).append(nft)
+        for recipient, assets in by_recipient.items():
+            transfers = await self._get_nft_transfers(recipient)
+            by_memo = {tx.get("memo"): tx for tx in transfers
+                       if (tx.get("sender_name") or tx.get("sender")) == WAX_ACCOUNT
+                       and (tx.get("recipient_name") or tx.get("recipient")) == recipient}
+            for nft in assets:
+                withdrawal_id = nft["withdrawal_id"]
+                tx = by_memo.get(f"DCORE NFT withdrawal {withdrawal_id}")
+                if not tx or not any(str(asset.get("asset_id")) == str(nft["asset_id"])
+                                     for asset in tx.get("assets", [])):
+                    continue
+                result = await asyncio.to_thread(self.user_nfts.update_one,
+                    {"_id": nft["_id"], "status": "withdraw_pending", "withdrawal_id": withdrawal_id},
+                    {"$set": {"status": "withdrawn",
+                              "withdrawn_at": datetime.fromtimestamp(int(tx["created_at_time"]) / 1000, timezone.utc).isoformat(),
+                              "transaction_id": tx.get("txid") or tx.get("transaction_id")},
+                     "$push": {"nft_history": self._nft_event("withdrawal", nft["user_id"], None)}},
+                )
+                if result.modified_count:
+                    await self._sync_user_nft_roles(nft["user_id"])
+
     @tasks.loop(seconds=60)
     async def check_nft_deposits(self):
-        if not self.bot.is_ready():
-            return
-
-        self._blocked_collections = await _load_blocked_collections(self.bot.db)
-        logger.debug("Checking NFT deposits...")
-
-        loop = asyncio.get_event_loop()
+        try:
+            await self._scan_deposits(background=True)
+        except Exception:
+            logger.exception("NFT deposit scan will retry automatically")
 
         try:
-            existing_asset_ids = set()
+            if self.user_nfts is not None:
+                purchases = await asyncio.to_thread(lambda: list(self.user_nfts.find(
+                    {"status": "market_sold_pending", "purchase.id": {"$exists": True}}
+                )))
+                for nft in purchases:
+                    try:
+                        await self._complete_nft_purchase(nft)
+                    except Exception:
+                        logger.exception("Could not resume NFT purchase %s", nft["purchase"]["id"])
+
             if self.user_nfts is not None:
                 try:
-                    existing_nfts = await loop.run_in_executor(
-                        None,
-                        lambda: list(self.user_nfts.find({}, {"asset_id": 1}))
-                    )
-                    existing_asset_ids = {str(nft["asset_id"]) for nft in existing_nfts if "asset_id" in nft}
-                    logger.debug(f"Already have {len(existing_asset_ids)} NFTs in database")
-                except Exception as e:
-                    logger.error(f"Error getting existing NFTs: {e}")
+                    await self._reconcile_nft_withdrawals()
+                except Exception:
+                    logger.exception("Could not reconcile NFT withdrawals")
 
-            asset_id_to_memo = {}
-            transfer_count = 0
-            cutoff_ms = (datetime.now(timezone.utc).timestamp() - NFT_TRANSFER_LOOKBACK_SECONDS) * 1000
+            try:
+                await self._process_nft_events()
+            except Exception:
+                logger.exception("Could not process NFT events")
 
-            # One call, no collection filter — any WAX collection is fair game.
-            actions = await self._get_nft_transfers(WAX_ACCOUNT)
+        except Exception:
+            logger.exception("Could not resume all NFT operations")
 
-            for transfer in actions:
-                try:
-                    # Deposits are only ever valid for DEPOSIT_TIMEOUT_MINUTES
-                    # — a transfer older than the lookback window is history,
-                    # not something actively pending, no matter how its memo
-                    # looks. Without this, months-old already-processed
-                    # transfers kept getting re-scanned and logged every poll.
-                    # Results are sorted newest-first (order=desc), so once
-                    # we hit one that's too old, every transfer after it
-                    # in this page is too, and we're done.
-                    created_ms = float(transfer.get("created_at_time", 0) or 0)
-                    if created_ms < cutoff_ms:
-                        break
-
-                    memo = str(transfer.get("memo", "")).strip()
-                    is_valid_memo = len(memo) == 8 and memo.isdigit()
-
-                    if is_valid_memo and "assets" in transfer:
-                        for asset in transfer["assets"]:
-                            aid = str(asset.get("asset_id"))
-                            if aid:
-                                asset_id_to_memo[aid] = memo
-                                transfer_count += 1
-                except Exception as e:
-                    logger.warning(f"Error processing transfer action: {e}")
-                    continue
-
-            if transfer_count > 0:
-                logger.info(f"NFT: {transfer_count} pending transfer(s) found (last {NFT_TRANSFER_LOOKBACK_SECONDS // 60}m)")
-
-            new_deposits = 0
-
-            # Same here — one call across every collection the bot's wallet
-            # currently holds anything in.
-            nfts = await self._get_account_nfts(WAX_ACCOUNT)
-
-            for nft in (nfts or []):
-                asset_id = str(nft.get("asset_id"))
-
-                if asset_id in existing_asset_ids:
-                    continue
-
-                nft_name = nft.get("name") or "Unnamed NFT"
-                collection_obj = nft.get("collection", {}) or {}
-                collection = collection_obj.get("collection_name") or collection_obj.get("name") or "unknown"
-                collection_display = collection_obj.get("name") or collection
-
-                is_blocked = collection in self._blocked_collections
-
-                owner_id = None
-                found_memo = asset_id_to_memo.get(asset_id)
-
-                if found_memo and self.wallets is not None:
-                    user_doc = await loop.run_in_executor(
-                        None,
-                        lambda: self.wallets.find_one({"wax_memo": found_memo})
-                    )
-
-                    if user_doc:
-                        owner_id = str(user_doc["user_id"])
-
-                nft_data = {
-                    "asset_id": asset_id,
-                    "name": nft_name,
-                    "collection": collection,
-                    "collection_display": collection_display,
-                    "owner": WAX_ACCOUNT,
-                    "user_id": None,
-                    "status": "pending_claim",
-                    "deposited_at": datetime.now(timezone.utc).isoformat(),
-                    "data": nft
-                }
-
-                if is_blocked:
-                    # Already transferred on-chain — record it as blocked
-                    # rather than silently ignoring it, same as the
-                    # interactive deposit path.
-                    nft_data["status"] = "blocked"
-                    if found_memo:
-                        nft_data["attempted_by"] = owner_id
-                elif owner_id:
-                    nft_data["user_id"] = owner_id
-                    nft_data["status"] = "deposited"
-                    nft_data["deposit_memo"] = found_memo
-
-                await loop.run_in_executor(None, self._sync_update_nft, asset_id, nft_data)
-
-                self.processed_nft_transfers.add(asset_id)
-                new_deposits += 1
-
-                if is_blocked:
-                    logger.warning(f"NFT pending_claim skipped — blocked collection: {collection} ({asset_id})")
-                elif owner_id:
-                    logger.info(f"NFT deposited: {nft_name} ({asset_id}) -> user {owner_id}")
-                    try:
-                        await self._notify_user(int(owner_id), nft_name, asset_id, "Deposit")
-                    except Exception as e:
-                        logger.error(f"Error notifying user: {e}")
-                    try:
-                        await self._sync_user_nft_roles(owner_id)
-                    except Exception as e:
-                        logger.error(f"Error syncing NFT auto-roles: {e}")
-                    try:
-                        await self._log_nft_deposit(nft_data, owner_id)
-                    except Exception as e:
-                        logger.error(f"Error logging NFT deposit: {e}")
-                else:
-                    logger.info(f"NFT pending claim: {asset_id}")
-
-            if new_deposits > 0:
-                logger.info(f"NFT: processed {new_deposits} new deposit(s)")
-            else:
-                logger.debug("NFT: no new deposits")
-
-        except Exception as e:
-            logger.error(f"Error checking NFT deposits: {e}")
-            import traceback
-            traceback.print_exc()
+    @check_nft_deposits.before_loop
+    async def before_deposit_scan(self):
+        await self.bot.wait_until_ready()
 
     # -------------------------------------------------
     # /nft <subcommand> — grouped under one short root
@@ -1257,89 +857,87 @@ class NFTWallet(commands.Cog):
             embed = discord.Embed(
                 title="🎨 NFT Commands",
                 description=(
-                    "`/nft deposit` - Get a deposit memo\n"
+                    "`/nft deposit` - Get your permanent WAX NFT memo\n"
                     "`/nft balance` - View your NFTs\n"
                     "`/nft withdraw` - Send an NFT out\n"
-                    "`/nft claim` - Claim an unassigned deposit\n"
+                    "`/nft claim` - Recheck a deposit by asset ID\n"
                     "`/nft info` - Look up an NFT\n"
-                    "`/nft pending` - See unclaimed deposits\n"
+                    "`/nft pending` - Check your pending deposits\n"
                     "`/nft collections` - Any collection welcome (see blocked list)\n"
                     "`/nft sell` - List one of your NFTs for sale\n"
                     "`/nft unlist` - Cancel your listing\n"
                     "`/nft market` - Browse NFTs for sale\n"
                     "`/nft buy` - Buy a listed NFT\n"
-                    "`/nft airdrop` - Raffle off one of your NFTs"
+                    "`/nft airdrop` · `/nft raffle` · `/nft gift`\n"
+                    "`/nft store browse` · `/nft offer list` · `/nft bundle browse`\n"
+                    "`/nft follow` · `/nft history`\n"
+                    "`/nft launch list` · `/nft passport show` · `/nft album sets`"
                 ),
                 color=EMBED_COLOR
             )
             embed.set_footer(text="DTEMPEST NFT")
             await ctx.send(embed=embed)
 
-    @nft_group.command(name="deposit", description="Get your WAX NFT deposit memo")
+    @nft_group.command(name="deposit", description="Get your permanent WAX NFT deposit memo")
     async def nft_deposit(self, ctx: commands.Context):
-        user_id = str(ctx.author.id)
         await ctx.defer(ephemeral=True)
-
-        manager = NFTDepositManager(
-            bot=self.bot,
-            ctx=ctx,
-            user_id=user_id,
-            db=self.bot.db,
-            blocked_collections=await _load_blocked_collections(self.bot.db)
-        )
-        await manager.start()
-
-    @nft_group.command(name="claim", description="Claim a pending NFT deposit")
-    async def nft_claim(self, ctx: commands.Context, asset_id: str):
-        user_id = str(ctx.author.id)
-
-        if self.user_nfts is None:
-            embed = discord.Embed(title="❌ Database Error", description="NFT database not ready.", color=ERROR_COLOR)
-            await ctx.send(embed=embed, ephemeral=True)
-            return
-
-        loop = asyncio.get_event_loop()
-
-        nft = await loop.run_in_executor(
-            None,
-            lambda: self.user_nfts.find_one({"asset_id": asset_id, "status": "pending_claim"})
-        )
-
-        if not nft:
-            embed = discord.Embed(title="❌ Not Found", description=f"No pending NFT: {asset_id}", color=ERROR_COLOR)
-            await ctx.send(embed=embed, ephemeral=True)
-            return
-
-        user_doc = await loop.run_in_executor(None, self._sync_get_user, user_id)
-        user_memo = user_doc.get("wax_memo", "") if user_doc else ""
-        nft_memo = nft.get("deposit_memo", "")
-
-        if not user_memo or user_memo != nft_memo:
-            embed = discord.Embed(
-                title="❌ Cannot Claim",
-                description="This NFT isn't linked to your wallet — only whoever deposited it can claim it.",
-                color=ERROR_COLOR
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            return
-
-        await loop.run_in_executor(None, lambda: self.user_nfts.update_one(
-            {"asset_id": asset_id},
-            {"$set": {"user_id": user_id, "owner": user_id, "status": "claimed", "claimed_at": datetime.now(timezone.utc).isoformat()}}
-        ))
-        await self._sync_user_nft_roles(user_id)
-
-        embed = discord.Embed(
-            title="✅ Claimed!",
-            description=f"You now own: **{nft.get('name', 'Unnamed NFT')}**",
-            color=SUCCESS_COLOR
-        )
-        embed.add_field(name="Asset ID", value=f"```{asset_id}```", inline=False)
-        embed.add_field(name="Collection", value=nft.get("collection", "Unknown"), inline=True)
-        embed.set_footer(text="DTEMPEST NFT")
+        try:
+            memo = await asyncio.to_thread(self.deposits.memos.get, str(ctx.author.id))
+        except NFTActionError as exc:
+            return await ctx.send(str(exc), ephemeral=True)
+        embed = discord.Embed(title="DCORE · NFT deposit", color=EMBED_COLOR,
+            description="Send one or more **WAX AtomicAssets NFTs** from any wallet. "
+                        "Reuse this exact memo every time. It never expires.")
+        embed.add_field(name="WAX account", value=f"`{WAX_ACCOUNT}`", inline=False)
+        embed.add_field(name="Your permanent NFT memo", value=f"```{memo}```", inline=False)
+        embed.add_field(name="After sending", inline=False,
+            value="Check `/nft balance` after confirmation. If a piece is missing, use `/nft claim` "
+                  "with its asset ID. Do not send it again.")
+        embed.set_footer(text="NFTs only · Use /deposit for tokens · /nft collections for restrictions")
+        if ctx.interaction is None and ctx.guild is not None:
+            try:
+                await ctx.author.send(embed=embed)
+                return await ctx.send("I sent your NFT deposit instructions by DM.")
+            except discord.Forbidden:
+                return await ctx.send("Use `/nft deposit` to see your memo privately.")
         await ctx.send(embed=embed, ephemeral=True)
 
+    @nft_group.command(name="claim", description="Recheck a WAX NFT deposit against your memo and asset ID")
+    async def nft_claim(self, ctx: commands.Context, asset_id: str):
+        await ctx.defer(ephemeral=True)
+        user_id = str(ctx.author.id)
+        asset_id = asset_id.strip()
+        try:
+            await self._scan_deposits(asset_id=asset_id, requested_by=user_id)
+        except NFTActionError as exc:
+            return await ctx.send(str(exc), ephemeral=True)
+        row = await asyncio.to_thread(self.user_nfts.find_one, {**inventory_query(user_id), "asset_id": asset_id})
+        if row:
+            return await ctx.send(f"`{asset_id}` is in your `/nft balance` ({row['status']}).", ephemeral=True)
+        await ctx.send("No confirmed deposit matched your account. Check the asset ID and memo. "
+                       f"If it was already sent, do not resend it. [Contact support]({SUPPORT_URL}) with the transaction ID.",
+                       ephemeral=True)
+
+    async def _available_nft_choices(self, interaction: discord.Interaction, current: str):
+        if self.user_nfts is None:
+            return []
+        query = {"user_id": str(interaction.user.id), "status": "deposited"}
+        if current.strip():
+            pattern = {"$regex": re.escape(current.strip()), "$options": "i"}
+            query["$or"] = [{"asset_id": pattern}, {"name": pattern}]
+        assets = await asyncio.to_thread(
+            lambda: list(self.user_nfts.find(query, {"asset_id": 1, "name": 1}).limit(25))
+        )
+        return [
+            discord.app_commands.Choice(
+                name=f"{(asset.get('name') or 'Unnamed NFT')[:75]} · {asset['asset_id']}",
+                value=str(asset["asset_id"]),
+            )
+            for asset in assets if asset.get("asset_id")
+        ]
+
     @nft_group.command(name="withdraw", description="Send an NFT to an external WAX wallet")
+    @discord.app_commands.autocomplete(asset_id=_available_nft_choices)
     async def nft_withdraw(self, ctx: commands.Context, asset_id: str, wax_address: str):
         user_id = str(ctx.author.id)
 
@@ -1395,24 +993,46 @@ class NFTWallet(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
             return
 
+        wax_address = wax_address.strip().lower()
+        if not re.fullmatch(r"[a-z1-5.]{1,12}", wax_address) or wax_address == WAX_ACCOUNT:
+            await ctx.send("❌ Enter a valid external WAX account.", ephemeral=True)
+            return
+        if not WAX_PRIVATE_KEY or not PNYTELOPE_AVAILABLE:
+            await ctx.send("❌ Automatic NFT withdrawals are currently unavailable.", ephemeral=True)
+            return
+
+        withdrawal_id = uuid4().hex
+        withdrawal_lock = {"_id": nft["_id"], "withdrawal_id": withdrawal_id,
+                           "status": "withdraw_pending"}
+        reserved = await asyncio.to_thread(
+            self.user_nfts.update_one,
+            {"_id": nft["_id"], "user_id": user_id, "status": {"$in": ["deposited", "claimed"]}},
+            {"$set": {"status": "withdraw_pending", "withdrawal_id": withdrawal_id,
+                      "withdraw_to": wax_address,
+                      "withdraw_requested_at": datetime.now(timezone.utc).isoformat()}},
+        )
+        if not reserved.modified_count:
+            await ctx.send("❌ This NFT is unavailable or already has a pending withdrawal.", ephemeral=True)
+            return
+
         transfer_result = await self._transfer_nft_atomic(
             asset_id=asset_id,
             from_account=WAX_ACCOUNT,
             to_account=wax_address,
-            memo=f"Withdrawal for user {user_id}"
+            memo=f"DCORE NFT withdrawal {withdrawal_id}"
         )
 
         if transfer_result.get("success"):
             transaction_id = transfer_result.get("transaction_id", "N/A")
 
             await loop.run_in_executor(None, lambda: self.user_nfts.update_one(
-                {"asset_id": asset_id, "user_id": user_id},
+                withdrawal_lock,
                 {"$set": {
                     "status": "withdrawn",
                     "withdraw_to": wax_address,
                     "withdrawn_at": datetime.now(timezone.utc).isoformat(),
                     "transaction_id": transaction_id
-                }}
+                }, "$push": {"nft_history": self._nft_event("withdrawal", user_id, None)}}
             ))
             await self._sync_user_nft_roles(user_id)
 
@@ -1430,18 +1050,9 @@ class NFTWallet(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
             logger.info(f"NFT withdrawn: {asset_id} -> {wax_address} (user: {user_id})")
         else:
-            await loop.run_in_executor(None, lambda: self.user_nfts.update_one(
-                {"asset_id": asset_id, "user_id": user_id},
-                {"$set": {
-                    "status": "withdraw_pending",
-                    "withdraw_to": wax_address,
-                    "withdraw_requested_at": datetime.now(timezone.utc).isoformat()
-                }}
-            ))
-
             embed = discord.Embed(
                 title="📤 Queued",
-                description="Couldn't send automatically — queued for manual processing by an admin.",
+                description="WAX did not confirm the transfer. The NFT stays locked while the bot checks transfer history.",
                 color=WARNING_COLOR
             )
             embed.add_field(name="Asset ID", value=f"```{asset_id}```", inline=True)
@@ -1465,6 +1076,7 @@ class NFTWallet(commands.Cog):
         price="Asking price",
         token="Token symbol you want to be paid in"
     )
+    @discord.app_commands.autocomplete(asset_id=_available_nft_choices)
     async def nft_sell(self, ctx: commands.Context, asset_id: str, price: float, token: str):
         user_id = str(ctx.author.id)
 
@@ -1473,7 +1085,7 @@ class NFTWallet(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
             return
 
-        if price <= 0:
+        if not math.isfinite(price) or price <= 0:
             await ctx.send("❌ Price must be positive.", ephemeral=True)
             return
 
@@ -1497,6 +1109,8 @@ class NFTWallet(commands.Cog):
                     "list_price": price,
                     "list_token": token,
                     "listed_at": datetime.now(timezone.utc).isoformat(),
+                    "listing_id": uuid4().hex,
+                    "store_guild": str(ctx.guild.id) if ctx.guild else None,
                 }},
                 return_document=True
             )
@@ -1541,7 +1155,7 @@ class NFTWallet(commands.Cog):
             None,
             lambda: self.user_nfts.find_one_and_update(
                 {"asset_id": asset_id, "user_id": user_id, "status": "market_locked"},
-                {"$set": {"status": "deposited"}, "$unset": {"list_price": "", "list_token": "", "listed_at": ""}},
+                {"$set": {"status": "deposited"}, "$unset": {"list_price": "", "list_token": "", "listed_at": "", "listing_id": "", "store_guild": ""}},
                 return_document=True
             )
         )
@@ -1565,7 +1179,8 @@ class NFTWallet(commands.Cog):
 
     @nft_group.command(name="market", description="Browse NFTs currently for sale")
     @discord.app_commands.describe(collection="Filter by collection name (optional)")
-    async def nft_market(self, ctx: commands.Context, collection: str = None):
+    async def nft_market(self, ctx: commands.Context, collection: str = None,
+                         token: str = None, min_price: float = None, max_price: float = None):
         if self.user_nfts is None:
             embed = discord.Embed(title="❌ Database Error", description="NFT database not ready.", color=ERROR_COLOR)
             await ctx.send(embed=embed, ephemeral=True)
@@ -1577,19 +1192,88 @@ class NFTWallet(commands.Cog):
         if collection:
             query["collection"] = collection.lower()
 
-        listings = await loop.run_in_executor(None, lambda: list(self.user_nfts.find(query).sort("listed_at", -1)))
+        if token:
+            query["list_token"] = token.strip().upper()
+        prices = {"$gte": min_price, "$lte": max_price}
+        prices = {key: value for key, value in prices.items() if value is not None}
+        if (any(not math.isfinite(value) or value < 0 for value in prices.values())
+                or (min_price is not None and max_price is not None and min_price > max_price)):
+            await ctx.send("❌ Enter a valid price range.", ephemeral=True)
+            return
+        if prices:
+            query["list_price"] = prices
 
-        if not listings:
-            suffix = f" in collection `{collection}`" if collection else ""
-            await ctx.send(f"📭 No NFTs currently listed for sale{suffix}.")
+        count = await loop.run_in_executor(None, self.user_nfts.count_documents, query)
+        if not count:
+            await ctx.send("📭 No listings match these filters.")
             return
 
-        view = NFTMarketPaginationView(listings)
-        await ctx.send(embed=view.get_embed_for_page(0), view=view)
+        view = NFTMarketPaginationView(self.user_nfts, query, count)
+        await ctx.send(embed=await view.get_embed_for_page(0), view=view)
+
+    async def _complete_nft_purchase(self, nft):
+        purchase = nft["purchase"]
+        purchase_id = purchase["id"]
+        token = purchase["token"]
+        price = purchase["price"]
+        lock = {"_id": nft["_id"], "status": "market_sold_pending", "purchase.id": purchase_id}
+        debit_marker = f"_nft_purchase_debits.{purchase_id}"
+        credit_marker = f"_nft_purchase_credits.{purchase_id}"
+        balance = {"$ifNull": [f"${token}", 0]}
+        can_pay = {"$gte": [balance, price]}
+
+        # Persist the debit decision with the balance change so overlapping retries agree.
+        buyer = await asyncio.to_thread(
+            self.wallets.find_one_and_update,
+            {"_id": purchase["wallet_id"], debit_marker: {"$exists": False}},
+            [{"$set": {token: {"$cond": [can_pay, {"$subtract": [balance, price]}, balance]},
+                       debit_marker: can_pay}}],
+            projection={debit_marker: 1}, return_document=True,
+        )
+        if buyer is None:
+            buyer = await asyncio.to_thread(
+                self.wallets.find_one, {"_id": purchase["wallet_id"]}, {debit_marker: 1}
+            )
+        if not buyer or purchase_id not in buyer.get("_nft_purchase_debits", {}):
+            raise RuntimeError("Buyer wallet or debit record is missing")
+        if not buyer["_nft_purchase_debits"][purchase_id]:
+            await asyncio.to_thread(self.user_nfts.update_one, lock,
+                                    {"$set": {"status": "market_locked"}, "$unset": {"purchase": ""}})
+            return None
+
+        await asyncio.to_thread(self.wallets.update_one,
+                                {"user_id": purchase["seller"]},
+                                [{"$set": {
+                                    token: {"$cond": [{"$eq": [f"${credit_marker}", True]}, balance,
+                                                     {"$add": [balance, price]}]},
+                                    credit_marker: True,
+                                }}], upsert=True)
+        tx_hash = await create_onchain_tx(
+            asyncio.get_running_loop(), self.bot.transactions_collection,
+            tx_type="nft_sale", from_addr=purchase["buyer"], to_addr=purchase["seller"],
+            token_symbol=token, amount=price, precision=purchase["precision"],
+            description=f"NFT purchase: {nft.get('name', 'Unnamed NFT')} ({nft['asset_id']})",
+            guild_id=purchase["guild_id"], channel_id=purchase["channel_id"],
+            operation_id=purchase_id,
+        )
+        result = await asyncio.to_thread(self.user_nfts.update_one, lock, {
+            "$set": {"user_id": purchase["buyer"], "status": "deposited",
+                     "last_sale_price": price, "last_sale_token": token,
+                     "sold_at": datetime.now(timezone.utc).isoformat(), "sold_to": purchase["buyer"]},
+            "$unset": {"list_price": "", "list_token": "", "listed_at": "", "listing_id": "", "store_guild": "", "purchase": ""},
+            "$push": {"nft_history": self._nft_event("sale", purchase["seller"], purchase["buyer"])},
+        })
+        if result.modified_count:
+            await self._sync_user_nft_roles(purchase["buyer"])
+            await self._sync_user_nft_roles(purchase["seller"])
+        return tx_hash
 
     @nft_group.command(name="buy", description="Buy an NFT that's listed on the marketplace")
     @discord.app_commands.describe(asset_id="The NFT to buy (see /nft market)")
     async def nft_buy(self, ctx: commands.Context, asset_id: str):
+        await self._buy_nft(ctx, asset_id)
+
+    async def _buy_nft(self, ctx, asset_id, snapshot=None):
         user_id = str(ctx.author.id)
 
         if self.user_nfts is None:
@@ -1600,6 +1284,10 @@ class NFTWallet(commands.Cog):
         loop = asyncio.get_event_loop()
         nft = await loop.run_in_executor(None, lambda: self.user_nfts.find_one({"asset_id": asset_id, "status": "market_locked"}))
 
+        if snapshot and (not nft or any(nft.get(field) != snapshot.get(field) for field in
+                                      ("_id", "listing_id", "listed_at", "user_id", "list_price", "list_token"))):
+            await ctx.send("This listing changed. Refresh the store before buying.", ephemeral=True)
+            return
         if not nft:
             embed = discord.Embed(
                 title="❌ Not Listed",
@@ -1616,6 +1304,9 @@ class NFTWallet(commands.Cog):
 
         price = nft.get("list_price")
         token = nft.get("list_token")
+        if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
+            await ctx.send("❌ This listing has an invalid price. Ask the seller to list it again.", ephemeral=True)
+            return
         token_info = next((t for t in self.bot.tokens if t['symbol'].upper() == token), None)
         if not token_info:
             await ctx.send(f"❌ **{token}** is no longer a supported token — this listing can't be completed. Ask the seller to `/nft unlist`.", ephemeral=True)
@@ -1653,81 +1344,40 @@ class NFTWallet(commands.Cog):
                 pass
             return
 
-        # Re-lock atomically at execution time — the listing could've sold
-        # to someone else, or been unlisted, in the time the user spent
-        # looking at the confirm dialog.
-        locked = await loop.run_in_executor(
-            None,
-            lambda: self.user_nfts.find_one_and_update(
-                {"asset_id": asset_id, "status": "market_locked"},
-                {"$set": {"status": "market_sold_pending"}},
-                return_document=True
-            )
+        buyer = await asyncio.to_thread(self.wallets.find_one, {"user_id": user_id}, {"_id": 1})
+        if not buyer:
+            await msg.edit(content="❌ Create a wallet before buying an NFT.", embed=None, view=None)
+            return
+
+        purchase = {
+            "id": uuid4().hex, "buyer": user_id, "wallet_id": buyer["_id"],
+            "seller": seller_id, "price": price, "token": token,
+            "precision": token_info.get("precision", 8),
+            "guild_id": ctx.guild.id if ctx.guild else None, "channel_id": ctx.channel.id,
+        }
+        listing = {key: nft.get(key) for key in
+                   ("_id", "user_id", "listed_at", "listing_id", "list_price", "list_token")}
+        listing["status"] = "market_locked"
+        locked = await asyncio.to_thread(
+            self.user_nfts.find_one_and_update, listing,
+            {"$set": {"status": "market_sold_pending", "purchase": purchase}},
+            return_document=True,
         )
         if not locked:
-            await msg.edit(content="❌ Someone else just bought this (or the listing was cancelled) — nothing was charged.", embed=None, view=None)
+            await msg.edit(content="❌ The listing changed. Open a new confirmation. Nothing was charged.",
+                           embed=None, view=None)
             return
 
-        seller_id = locked.get("user_id")
-        price = locked.get("list_price")
-        token = locked.get("list_token")
-
-        # Atomic debit — only succeeds if the buyer's balance actually covers it
-        debit = await loop.run_in_executor(
-            None,
-            lambda: self.wallets.find_one_and_update(
-                {"user_id": user_id, token: {"$gte": price}},
-                {"$inc": {token: -price}},
-                return_document=True
-            )
-        )
-
-        if not debit:
-            # Roll back the lock so the listing isn't lost to a failed purchase
-            await loop.run_in_executor(None, lambda: self.user_nfts.update_one(
-                {"asset_id": asset_id}, {"$set": {"status": "market_locked"}}
-            ))
-            buyer_wallet = await loop.run_in_executor(None, lambda: self.wallets.find_one({"user_id": user_id}))
-            bal = self._get_balance(buyer_wallet, token)
-            await msg.edit(
-                content=f"❌ Insufficient balance — you have `{bal} {token}`, need `{price} {token}`. Nothing was charged.",
-                embed=None, view=None
-            )
+        try:
+            tx_hash = await self._complete_nft_purchase(locked)
+        except Exception:
+            logger.exception("NFT purchase %s will be retried", purchase["id"])
+            await msg.edit(content="⏳ Purchase pending. The bot will resume it automatically.",
+                           embed=None, view=None)
             return
-
-        # Credit seller (always succeeds — upsert)
-        await loop.run_in_executor(None, lambda: self.wallets.update_one(
-            {"user_id": seller_id}, {"$inc": {token: price}}, upsert=True
-        ))
-
-        # Finalize off-chain ownership transfer
-        await loop.run_in_executor(None, lambda: self.user_nfts.update_one(
-            {"asset_id": asset_id},
-            {
-                "$set": {
-                    "user_id": user_id,
-                    "status": "deposited",
-                    "last_sale_price": price,
-                    "last_sale_token": token,
-                    "sold_at": datetime.now(timezone.utc).isoformat(),
-                    "sold_to": user_id,
-                },
-                "$unset": {"list_price": "", "list_token": "", "listed_at": ""}
-            }
-        ))
-
-        await self._sync_user_nft_roles(user_id)
-        await self._sync_user_nft_roles(seller_id)
-
-        tx_hash = await create_onchain_tx(
-            loop, self.bot.transactions_collection,
-            tx_type="nft_sale", from_addr=user_id, to_addr=seller_id,
-            token_symbol=token, amount=price,
-            precision=token_info.get('precision', 8),
-            description=f"NFT purchase: {locked.get('name', 'Unnamed NFT')} ({asset_id})",
-            guild_id=ctx.guild.id if ctx.guild else None,
-            channel_id=ctx.channel.id
-        )
+        if not tx_hash:
+            await msg.edit(content="❌ Insufficient balance. Nothing was charged.", embed=None, view=None)
+            return
 
         result_embed = discord.Embed(
             title="✅ Purchase Complete!",
@@ -1767,7 +1417,10 @@ class NFTWallet(commands.Cog):
 
     @nft_group.command(name="airdrop", description="Raffle off one of your NFTs")
     @discord.app_commands.describe(asset_id="The NFT to raffle (see /nft balance)", duration="Duration (e.g., 30s, 5m, 2h)")
-    async def nft_airdrop(self, ctx: commands.Context, asset_id: str, duration: str):
+    async def nft_airdrop(self, ctx: commands.Context, asset_id: str, duration: str, public_profile: bool = False):
+        if public_profile and not self._can_share_raffle(ctx):
+            await ctx.send("Post in a public text channel to show this raffle on your creator page.", ephemeral=True)
+            return
         user_id = str(ctx.author.id)
 
         if self.user_nfts is None:
@@ -1842,6 +1495,9 @@ class NFTWallet(commands.Cog):
             "channel_id": str(ctx.channel.id),
             "asset_id": asset_id,
             "host_id": user_id,
+            "public_profile": public_profile,
+            "guild_id": str(ctx.guild.id) if ctx.guild else None,
+            "prize_names": [nft_name],
             "duration": duration_seconds,
             "start_time": datetime.now(timezone.utc).isoformat(),
             "participants": [],
@@ -1916,7 +1572,7 @@ class NFTWallet(commands.Cog):
                     "won_from_raffle": True,
                     "raffle_host": host_id,
                     "raffle_won_at": datetime.now(timezone.utc).isoformat(),
-                }}
+                }, "$push": {"nft_history": self._nft_event("raffle", host_id, winner_id)}}
             )
         )
         # Host may lose a collection-role if this was their last one from
@@ -1965,6 +1621,953 @@ class NFTWallet(commands.Cog):
         await loop.run_in_executor(None, lambda: self.bot.db['nft_airdrops'].delete_one({"message_id": message_id}))
         logger.info(f"NFT raffle {message_id} finished: {asset_id} -> winner {winner_id} ({len(participants)} entries)")
 
+    def _nft_event(self, kind, sender, recipient):
+        return {"kind": kind, "from": sender, "to": recipient,
+                "at": datetime.now(timezone.utc).isoformat()}
+
+    async def _open_owned_nft(self, interaction, asset_id):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        nft = await asyncio.to_thread(self.user_nfts.find_one,
+                                      {"asset_id": asset_id, "user_id": str(interaction.user.id)})
+        if not nft:
+            await interaction.followup.send("This NFT is no longer in your inventory.", ephemeral=True)
+            return
+        embed = discord.Embed(title=str(nft.get("name") or "NFT")[:256],
+                              description=f"`{asset_id}` · **{nft.get('status', 'unknown')}**",
+                              color=EMBED_COLOR)
+        image = _nft_image(nft)
+        if image:
+            embed.set_image(url=image)
+        view = discord.ui.View()
+        if nft.get("status") == "deposited":
+            view.add_item(GiftRecipient(self, asset_id))
+            embed.add_field(name="Actions", value=f"`/nft sell {asset_id}` · `/nft airdrop {asset_id}` · `/nft withdraw {asset_id}`")
+        await interaction.followup.send(embed=embed, view=view if view.children else None, ephemeral=True)
+
+    @nft_group.command(name="gift", description="Give one of your NFTs to another Discord member")
+    @discord.app_commands.autocomplete(asset_id=_available_nft_choices)
+    async def nft_gift(self, ctx, asset_id: str, recipient: discord.Member):
+        await self._gift_nft(ctx, asset_id, recipient)
+
+    async def _gift_nft(self, ctx, asset_id, recipient):
+        sender, receiver = str(ctx.author.id), str(recipient.id)
+        if sender == receiver or recipient.bot:
+            await ctx.send("Choose another person to receive the NFT.", ephemeral=True)
+            return
+        query = {"asset_id": asset_id, "user_id": sender, "status": "deposited"}
+        nft = await asyncio.to_thread(self.user_nfts.find_one, query)
+        if not nft:
+            await ctx.send("That NFT is unavailable.", ephemeral=True)
+            return
+        if not await confirm_nft_action(ctx, discord.Embed(
+            title="Confirm NFT gift", description=f"Give **{nft.get('name', 'NFT')}** (`{asset_id}`) to {recipient.mention}?"
+        )):
+            return
+        query["_id"] = nft["_id"]
+        result = await asyncio.to_thread(self.user_nfts.update_one, query,
+            {"$set": {"user_id": receiver}, "$push": {"nft_history": self._nft_event("gift", sender, receiver)}})
+        if not result.modified_count:
+            await ctx.send("That NFT is no longer available.", ephemeral=True)
+            return
+        await ctx.send(f"Gift sent to {recipient.mention}.", ephemeral=True)
+        await self._sync_user_nft_roles(sender)
+        await self._sync_user_nft_roles(receiver)
+
+    @nft_group.group(name="store", description="Browse and configure NFT stores")
+    async def nft_store(self, ctx):
+        if ctx.invoked_subcommand is None:
+            await self._show_nft_store(ctx)
+
+    @nft_store.command(name="browse", description="Browse the server store or a creator's catalog")
+    async def nft_store_browse(self, ctx, creator: discord.User = None):
+        await ctx.defer(ephemeral=True)
+        await self._show_nft_store(ctx, creator)
+
+    @nft_store.command(name="profile", description="Share, publish or hide your public DCORE creator page")
+    async def nft_store_profile(self, ctx, public: bool = None):
+        await ctx.defer(ephemeral=True)
+        user_id = str(ctx.author.id)
+        profiles = self.bot.db["nft_creator_profiles"]
+        if public is not None:
+            await asyncio.to_thread(profiles.update_one, {"_id": user_id}, {"$set": {
+                "public": public, "name": ctx.author.display_name[:80],
+                "avatar": str(ctx.author.display_avatar.with_size(128).url),
+            }}, upsert=True)
+        profile = await asyncio.to_thread(profiles.find_one, {"_id": user_id}, {"public": 1})
+        if not profile or not profile.get("public"):
+            await ctx.send("Your creator page is private. Use `/nft store profile public:True` to share your active listings and opted-in raffles.", ephemeral=True)
+            return
+        await ctx.send(f"Your public creator page: {DASHBOARD_URL.rstrip('/')}/creators/{user_id}", ephemeral=True)
+
+    @staticmethod
+    def _can_share_raffle(ctx):
+        return bool(ctx.guild and isinstance(ctx.channel, discord.TextChannel)
+                    and ctx.channel.permissions_for(ctx.guild.default_role).view_channel
+                    and ctx.channel.permissions_for(ctx.guild.default_role).read_message_history)
+
+    async def _store_payload(self, listings, store=None, page=0, pages=1):
+        """Use the same artwork cache and layout for catalogs and purchase previews."""
+        preview = store is None
+        embed = discord.Embed(color=0x8874EF)
+        if preview:
+            nft = listings[0]
+            embed.description = (f"**{listing_price(nft)}** · Seller <@{nft['user_id']}>"
+                                 f" · Asset ID `{nft['asset_id']}`")
+        else:
+            embed.title = store["name"]
+            if not listings:
+                embed.description = "No NFTs listed yet."
+                if store.get("banner"):
+                    embed.set_image(url=store["banner"])
+                return embed, None
+            if store.get("banner"):
+                embed.set_thumbnail(url=store["banner"])
+            if store.get("collections"):
+                embed.description = "Featured · " + ", ".join(store["collections"])
+            if pages > 1:
+                embed.set_footer(text=f"Page {page + 1}/{pages}")
+
+        cards = [{"nft": row, "price": listing_price(row)} for row in listings]
+        alt = []
+        for card in cards:
+            row = card["nft"]
+            name = str(row.get("name") or "NFT")[:80]
+            details = (f"{row.get('collection') or 'Unknown'} · Mint #{row.get('mint') or '—'}"
+                       f" · {card['price']} · ID {row['asset_id']}")
+            alt.append(f"{name} · {details}")
+        try:
+            data = await self.gallery.render(cards, page, pages)
+            file = discord.File(data, filename="nft-store.jpg", description=" | ".join(alt)[:1024])
+        except Exception:
+            logger.exception("Could not render NFT store gallery")
+            for text in alt:
+                name, _, details = text.partition(" · ")
+                embed.add_field(name=name or "NFT", value=details[:1024], inline=False)
+            return embed, None
+        embed.set_image(url="attachment://nft-store.jpg")
+        return embed, file
+
+    async def _send_store(self, ctx, embed, file, view):
+        try:
+            options = {"file": file} if file else {}
+            await ctx.send(embed=embed, view=view if view.children else None, ephemeral=True, **options)
+        finally:
+            if file:
+                file.close()
+
+    async def _show_nft_store(self, ctx, creator=None):
+        query = {"status": "market_locked"}
+        if creator:
+            query["user_id"] = str(creator.id)
+            store = {"name": f"{creator.display_name}'s NFT store"}
+        elif ctx.guild:
+            store = await asyncio.to_thread(self.bot.db["nft_stores"].find_one, {"_id": str(ctx.guild.id)})
+            if not store:
+                await ctx.send("This server has no NFT store. Use /nft store setup to create one.", ephemeral=True)
+                return
+            scope = [{"store_guild": str(ctx.guild.id)}]
+            if store.get("collections"):
+                scope.append({"collection": {"$in": store["collections"]}})
+            query["$or"] = scope
+        else:
+            await ctx.send("Choose a creator or open the store from a server.", ephemeral=True)
+            return
+        count = await asyncio.to_thread(self.user_nfts.count_documents, query)
+        view = NFTMarketPaginationView(self.user_nfts, query, count, GALLERY_PAGE_SIZE, store=(self, store))
+        embed, file = await view.store_page(0)
+        await self._send_store(ctx, embed, file, view)
+
+    @nft_store.command(name="setup", description="Configure the server store and post its entry button")
+    @commands.guild_only()
+    @commands.has_permissions(manage_guild=True)
+    async def nft_store_setup(self, ctx, name: str, channel: discord.TextChannel,
+                              banner: str = None, featured: str = ""):
+        collections = list(dict.fromkeys(part.strip().lower() for part in featured.split(",") if part.strip()))
+        if not name.strip() or len(name) > 100 or len(collections) > 10 or any(
+            not re.fullmatch(r"[a-z1-5.]{1,12}", item) for item in collections
+        ) or (banner and not re.fullmatch(r"https://[^\s]{1,450}", banner)):
+            await ctx.send("Use a name up to 100 characters, an HTTPS banner URL and up to 10 WAX collections.", ephemeral=True)
+            return
+        await ctx.defer(ephemeral=True)
+        await asyncio.to_thread(self.bot.db["nft_stores"].update_one, {"_id": str(ctx.guild.id)},
+            {"$set": {"name": name.strip(), "banner": banner, "collections": collections, "channel": channel.id}},
+            upsert=True)
+        embed = discord.Embed(title=name, description="Browse listings and buy NFTs from the store.", color=EMBED_COLOR)
+        if banner:
+            embed.set_image(url=banner)
+        try:
+            await channel.send(embed=embed, view=self.nft_store_panel)
+        except discord.HTTPException:
+            await ctx.send("Store saved. I couldn't post its button in the selected channel.", ephemeral=True)
+            return
+        await ctx.send(f"Store published in {channel.mention}.", ephemeral=True)
+
+    def _nft_price(self, price, token):
+        token = token.strip().upper()
+        if not re.fullmatch(r"[A-Z0-9]{1,12}", token) or not any(
+            item["symbol"].upper() == token for item in self.bot.tokens
+        ) or not math.isfinite(price) or price <= 0:
+            raise NFTActionError("Enter a positive price and a supported token.")
+        return token
+
+    def _owned_nft_batch(self, owner, ids, session, collection=None, *, exclude_kept=False):
+        query = {"asset_id": {"$in": ids}, "user_id": owner, "status": "deposited"}
+        if exclude_kept:
+            query["keep_owner"] = {"$ne": owner}
+        if collection:
+            query["collection"] = collection.strip().lower()
+        nfts = list(self.user_nfts.find(query, session=session))
+        if len(nfts) != len(ids):
+            message = "At least one NFT is unavailable, belongs to another user or is outside the collection."
+            if exclude_kept:
+                message += " Unmark any protected copies first."
+            raise NFTActionError(message)
+        return nfts
+
+    @nft_store.command(name="publish", description="List multiple NFTs from one collection at the same unit price")
+    async def nft_store_publish(self, ctx, collection: str, assets: str, price: float, token: str):
+        await ctx.defer(ephemeral=True)
+        owner = str(ctx.author.id)
+        try:
+            ids = asset_ids(assets)
+            token = self._nft_price(price, token)
+            if not collection.strip():
+                raise NFTActionError("Enter the collection name.")
+            def publish(session):
+                for nft in self._owned_nft_batch(owner, ids, session, collection, exclude_kept=True):
+                    self.user_nfts.update_one({"_id": nft["_id"]}, {"$set": {
+                        "status": "market_locked", "list_price": price, "list_token": token,
+                        "listing_id": uuid4().hex, "listed_at": datetime.now(timezone.utc).isoformat(),
+                        "store_guild": str(ctx.guild.id) if ctx.guild else None,
+                    }}, session=session)
+            await nft_transaction(self.bot.db, publish)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        await ctx.send(f"Listed {len(ids)} NFTs at {price} {token} each. See /nft store browse.", ephemeral=True)
+
+    @nft_store.command(name="price", description="Change the price of one of your listed NFTs")
+    async def nft_store_price(self, ctx, asset_id: str, price: float, token: str):
+        try:
+            token = self._nft_price(price, token)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        result = await asyncio.to_thread(self.user_nfts.update_one,
+            {"asset_id": asset_id, "user_id": str(ctx.author.id), "status": "market_locked",
+             "$or": [{"list_price": {"$ne": price}}, {"list_token": {"$ne": token}}]},
+            {"$set": {"list_price": price, "list_token": token, "listing_id": uuid4().hex,
+                      "listed_at": datetime.now(timezone.utc).isoformat()}})
+        await ctx.send("Price updated." if result.modified_count else "No matching listing or price change.", ephemeral=True)
+
+    @nft_group.group(name="offer", description="Make and manage offers on listed NFTs")
+    async def nft_offer(self, ctx):
+        if ctx.invoked_subcommand is None:
+            await ctx.send("Use /nft offer make, list, accept or reject.", ephemeral=True)
+
+    @nft_offer.command(name="make", description="Make a 24-hour offer on a listed NFT")
+    async def nft_offer_make(self, ctx, asset_id: str, price: float, token: str):
+        try:
+            token = self._nft_price(price, token)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        buyer = str(ctx.author.id)
+        listing = await asyncio.to_thread(self.user_nfts.find_one,
+            {"asset_id": asset_id, "status": "market_locked", "user_id": {"$ne": buyer}})
+        if not listing:
+            await ctx.send("Choose an active listing from another seller.", ephemeral=True)
+            return
+        offer_id = uuid4().hex
+        await asyncio.to_thread(self.bot.db["nft_offers"].insert_one, {
+            "_id": offer_id, "seller": listing["user_id"], "buyer": buyer, "asset_id": asset_id,
+            "snapshot": {key: listing.get(key) for key in ("_id", "listed_at", "listing_id")},
+            "price": price, "token": token, "status": "open",
+            "expires": (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(),
+        })
+        await ctx.send(f"Offer sent. ID: `{offer_id}`. The seller can find it with /nft offer list.", ephemeral=True)
+
+    @nft_offer.command(name="list", description="Show active offers you made or received")
+    async def nft_offer_list(self, ctx):
+        user = str(ctx.author.id)
+        offers = await asyncio.to_thread(lambda: list(self.bot.db["nft_offers"].find(
+            {"$or": [{"buyer": user}, {"seller": user}], "status": "open",
+             "expires": {"$gt": datetime.now(timezone.utc).isoformat()}}
+        ).sort("expires", -1).limit(12)))
+        lines = [f"`{row['_id']}` · {'Incoming' if row['seller'] == user else 'Outgoing'} · NFT `{row['asset_id']}` · {row['price']} {row['token']}" for row in offers]
+        await ctx.send("\n".join(lines) or "No active offers.", ephemeral=True)
+
+    @nft_offer.command(name="reject", description="Decline a received offer or cancel your own")
+    async def nft_offer_reject(self, ctx, offer_id: str):
+        user = str(ctx.author.id)
+        result = await asyncio.to_thread(self.bot.db["nft_offers"].update_one,
+            {"_id": offer_id, "$or": [{"buyer": user}, {"seller": user}], "status": "open"},
+            {"$set": {"status": "closed"}})
+        await ctx.send("Offer closed." if result.modified_count else "No matching offer.", ephemeral=True)
+
+    def _nft_checkout(self, order, assets, session):
+        buyer, seller = order["buyer"], order["seller"]
+        token, price = order["token"], order["price"]
+        self._nft_price(price, token)
+        debit = self.wallets.update_one({"user_id": buyer, token: {"$gte": price}},
+                                        {"$inc": {token: -price}}, session=session)
+        if not debit.modified_count:
+            raise NFTActionError("The buyer has insufficient balance.")
+        self.wallets.update_one({"user_id": seller}, {"$inc": {token: price}}, upsert=True, session=session)
+        for asset in assets:
+            self.user_nfts.update_one({"_id": asset["_id"]}, {
+                "$set": {"user_id": buyer, "status": "deposited"},
+                "$unset": {"bundle_id": "", "listing_id": "", "listed_at": "", "list_price": "",
+                           "list_token": "", "store_guild": ""},
+                "$push": {"nft_history": self._nft_event("sale", seller, buyer)},
+            }, session=session)
+        now = datetime.now(timezone.utc)
+        receipt = hashlib.sha256(f"nft:{order['_id']}".encode()).hexdigest()
+        self.bot.transactions_collection.insert_one({
+            "_id": receipt, "tx_hash": receipt, "type": "nft_sale", "status": "confirmed",
+            "user_id": buyer, "from": buyer, "to": seller, "token": token, "amount": price,
+            "timestamp": now.isoformat(), "timestamp_epoch": int(now.timestamp()),
+            "asset_ids": [asset["asset_id"] for asset in assets],
+        }, session=session)
+
+    @nft_offer.command(name="accept", description="Accept an offer and settle it at the offered price")
+    async def nft_offer_accept(self, ctx, offer_id: str):
+        orders = self.bot.db["nft_offers"]
+        selector = {"_id": offer_id, "seller": str(ctx.author.id), "status": "open",
+                    "expires": {"$gt": datetime.now(timezone.utc).isoformat()}}
+        offer = await asyncio.to_thread(orders.find_one, selector)
+        if not offer:
+            await ctx.send("No active offer for you.", ephemeral=True)
+            return
+        if not await confirm_nft_action(ctx, discord.Embed(title="Accept NFT offer?",
+            description=f"Sell NFT `{offer['asset_id']}` for **{offer['price']} {offer['token']}**?")):
+            return
+        def settle(session):
+            selector["expires"]["$gt"] = datetime.now(timezone.utc).isoformat()
+            current = orders.find_one(selector, session=session)
+            if not current:
+                raise NFTActionError("This offer is no longer active.")
+            asset = self.user_nfts.find_one({**current["snapshot"], "user_id": current["seller"],
+                                             "status": "market_locked"}, session=session)
+            if not asset:
+                raise NFTActionError("The listing changed. Ask for a new offer.")
+            self._nft_checkout(current, [asset], session)
+            orders.update_one(selector, {"$set": {"status": "accepted"}}, session=session)
+        await self._settle_nft_order(ctx, offer, settle)
+
+    async def _settle_nft_order(self, ctx, order, settle):
+        try:
+            await nft_transaction(self.bot.db, settle)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        await ctx.send(f"Purchase completed for {order['price']} {order['token']}.", ephemeral=True)
+        await self._sync_user_nft_roles(order["buyer"])
+        await self._sync_user_nft_roles(order["seller"])
+
+    @nft_group.group(name="bundle", description="Create and buy NFT bundles")
+    async def nft_bundle(self, ctx):
+        if ctx.invoked_subcommand is None:
+            await ctx.send("Use /nft bundle create, browse, buy or cancel.", ephemeral=True)
+
+    @nft_bundle.command(name="create", description="List 2–20 NFTs together for a total price")
+    async def nft_bundle_create(self, ctx, name: str, assets: str, price: float, token: str):
+        await ctx.defer(ephemeral=True)
+        seller = str(ctx.author.id)
+        bundle_id = uuid4().hex
+        try:
+            ids = asset_ids(assets)
+            token = self._nft_price(price, token)
+            if len(ids) < 2 or not name.strip() or len(name) > 80:
+                raise NFTActionError("Use a name up to 80 characters and at least two NFTs.")
+            def create(session):
+                nfts = self._owned_nft_batch(seller, ids, session, exclude_kept=True)
+                self.bot.db["nft_bundles"].insert_one({
+                    "_id": bundle_id, "name": name, "seller": seller, "price": price, "token": token,
+                    "assets": ids, "status": "open", "created": datetime.now(timezone.utc).isoformat(),
+                    "preview": _nft_image(nfts[0]),
+                }, session=session)
+                for nft in nfts:
+                    self.user_nfts.update_one({"_id": nft["_id"]},
+                        {"$set": {"status": "bundle_locked", "bundle_id": bundle_id}}, session=session)
+            await nft_transaction(self.bot.db, create)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        await ctx.send(f"Bundle listed. ID: `{bundle_id}`.", ephemeral=True)
+
+    @nft_bundle.command(name="browse", description="See recent NFT bundles and their total prices")
+    async def nft_bundle_browse(self, ctx):
+        await ctx.defer(ephemeral=True)
+        bundles = await asyncio.to_thread(lambda: list(self.bot.db["nft_bundles"].find(
+            {"status": "open"}).sort("created", -1).limit(10)))
+        embed = discord.Embed(title="NFT Bundles", description="Buy with /nft bundle buy." if bundles else "No bundles yet.")
+        for bundle in bundles:
+            embed.add_field(name=bundle["name"], value=f"{len(bundle['assets'])} NFTs · **{bundle['price']} {bundle['token']}**\n`{bundle['_id']}`", inline=False)
+        if bundles and bundles[0].get("preview"):
+            embed.set_thumbnail(url=bundles[0]["preview"])
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @nft_bundle.command(name="buy", description="Buy all NFTs in a bundle together")
+    async def nft_bundle_buy(self, ctx, bundle_id: str):
+        db = self.bot.db["nft_bundles"]
+        buyer = str(ctx.author.id)
+        bundle = await asyncio.to_thread(db.find_one, {"_id": bundle_id, "status": "open", "seller": {"$ne": buyer}})
+        if not bundle:
+            await ctx.send("Choose an active bundle from another seller.", ephemeral=True)
+            return
+        if not await confirm_nft_action(ctx, discord.Embed(title=bundle["name"],
+            description=f"Buy {len(bundle['assets'])} NFTs for **{bundle['price']} {bundle['token']}**?\n" +
+            " · ".join(f"`{asset}`" for asset in bundle["assets"]))):
+            return
+        def settle(session):
+            current = db.find_one({"_id": bundle_id, "status": "open"}, session=session)
+            if not current:
+                raise NFTActionError("That bundle is no longer available.")
+            nfts = list(self.user_nfts.find({"bundle_id": bundle_id, "status": "bundle_locked",
+                                           "user_id": bundle["seller"]}, session=session))
+            if {nft["asset_id"] for nft in nfts} != set(bundle["assets"]):
+                raise NFTActionError("Some NFTs in the bundle are unavailable.")
+            self._nft_checkout({**bundle, "buyer": buyer}, nfts, session)
+            db.update_one({"_id": bundle_id}, {"$set": {"status": "sold", "buyer": buyer}}, session=session)
+        await self._settle_nft_order(ctx, {**bundle, "buyer": buyer}, settle)
+
+    @nft_bundle.command(name="cancel", description="Unlist your bundle and unlock its NFTs")
+    async def nft_bundle_cancel(self, ctx, bundle_id: str):
+        await ctx.defer(ephemeral=True)
+        seller = str(ctx.author.id)
+        def cancel(session):
+            result = self.bot.db["nft_bundles"].update_one(
+                {"_id": bundle_id, "status": "open", "seller": seller},
+                {"$set": {"status": "cancelled"}}, session=session)
+            if not result.modified_count:
+                raise NFTActionError("No matching active bundle of yours.")
+            self.user_nfts.update_many({"bundle_id": bundle_id, "status": "bundle_locked", "user_id": seller},
+                {"$set": {"status": "deposited"}, "$unset": {"bundle_id": ""}}, session=session)
+        try:
+            await nft_transaction(self.bot.db, cancel)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        await ctx.send("Bundle cancelled.", ephemeral=True)
+
+    @nft_group.command(name="raffle", description="Raffle several NFTs with a winner count and optional role")
+    @commands.guild_only()
+    async def nft_raffle(self, ctx, assets: str, winners: int, minutes: int, role: discord.Role = None,
+                         public_profile: bool = False):
+        if public_profile and not self._can_share_raffle(ctx):
+            await ctx.send("Post in a public text channel to show this raffle on your creator page.", ephemeral=True)
+            return
+        try:
+            ids = asset_ids(assets)
+            if not 1 <= winners <= len(ids) or not 1 <= minutes <= 10080:
+                raise NFTActionError("Choose 1 winner per prize at most and a duration from 1 minute to 7 days.")
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        host = str(ctx.author.id)
+        raffle_id = uuid4().hex
+        nfts = await asyncio.to_thread(lambda: list(self.user_nfts.find(
+            {"asset_id": {"$in": ids}, "user_id": host, "status": "deposited"})))
+        if len(nfts) != len(ids):
+            await ctx.send("One or more NFTs are unavailable.", ephemeral=True)
+            return
+        deadline = datetime.now(timezone.utc) + timedelta(minutes=minutes)
+        role_id = str(role.id) if role else None
+        embed = discord.Embed(title="NFT Raffle",
+            description=f"{winners} winner(s) · Closes <t:{int(deadline.timestamp())}:R>\n" +
+                        (f"Required role: {role.mention}\n" if role else "") +
+                        "\n".join(f"• {str(nft.get('name') or 'NFT')[:55]} · `{nft['asset_id']}`" for nft in nfts))
+        if not await confirm_nft_action(ctx, embed):
+            return
+        raffles = self.bot.db["nft_multi_raffles"]
+        def reserve(session):
+            for nft in self._owned_nft_batch(host, ids, session):
+                self.user_nfts.update_one({"_id": nft["_id"]},
+                    {"$set": {"status": "multi_raffle_locked", "raffle_id": raffle_id}}, session=session)
+            raffles.insert_one({
+                "_id": raffle_id, "host": host, "winners": winners, "assets": ids,
+                "role": role_id, "channel": ctx.channel.id, "guild": ctx.guild.id, "entrants": [],
+                "status": "open", "closes": deadline.isoformat(),
+                "public_profile": public_profile,
+                "prize_names": [str(nft.get("name") or "NFT")[:80] for nft in nfts],
+            }, session=session)
+        try:
+            await nft_transaction(self.bot.db, reserve)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        try:
+            # Use the real channel so a slash command's private confirmation stays private.
+            message = await ctx.channel.send(embed=embed, view=self.nft_raffle_panel,
+                                             allowed_mentions=discord.AllowedMentions.none())
+            await asyncio.to_thread(raffles.update_one, {"_id": raffle_id, "status": "open"},
+                                    {"$set": {"message": message.id}})
+        except discord.HTTPException:
+            await asyncio.to_thread(raffles.update_one, {"_id": raffle_id},
+                                    {"$set": {"closes": datetime.now(timezone.utc).isoformat()}})
+            await ctx.send("The raffle could not be posted. Its NFTs will be released by the raffle worker.", ephemeral=True)
+            return
+        await ctx.send(f"Raffle published: {message.jump_url}", ephemeral=True)
+
+    async def _join_multi_raffle(self, interaction):
+        raffles = self.bot.db["nft_multi_raffles"]
+        member = interaction.user
+        roles = [str(role.id) for role in getattr(member, "roles", [])]
+        user = str(member.id)
+        if member.bot:
+            await interaction.followup.send("Bots can't enter this raffle.", ephemeral=True)
+            return
+        result = await asyncio.to_thread(raffles.update_one, {
+            "message": interaction.message.id, "guild": interaction.guild_id, "status": "open",
+            "closes": {"$gt": datetime.now(timezone.utc).isoformat()}, "host": {"$ne": user},
+            "role": {"$in": [None, *roles]}, "entrants": {"$ne": user},
+        }, {"$addToSet": {"entrants": user}})
+        await interaction.followup.send("You're entered!" if result.modified_count else
+            "You already entered, don't meet the role requirement, or this raffle is closed.",
+            ephemeral=True)
+
+    async def _draw_multi_raffle(self, raffle_id):
+        raffles = self.bot.db["nft_multi_raffles"]
+        def draw(session):
+            raffle = raffles.find_one({"_id": raffle_id, "status": "open",
+                "closes": {"$lte": datetime.now(timezone.utc).isoformat()}}, session=session)
+            if not raffle:
+                return
+            winners = random.SystemRandom().sample(raffle["entrants"], min(raffle["winners"], len(raffle["entrants"])))
+            host = raffle["host"]
+            for index, asset_id in enumerate(raffle["assets"]):
+                recipient = winners[index % len(winners)] if winners else host
+                update = {"$set": {"user_id": recipient, "status": "deposited"}, "$unset": {"raffle_id": ""}}
+                if winners:
+                    update["$push"] = {"nft_history": self._nft_event("raffle", host, recipient)}
+                result = self.user_nfts.update_one({"asset_id": asset_id, "user_id": host,
+                    "raffle_id": raffle_id, "status": "multi_raffle_locked"}, update, session=session)
+                if not result.modified_count:
+                    raise NFTActionError("A raffle prize is missing or has changed.")
+            raffles.update_one({"_id": raffle_id}, {"$set": {"status": "closed", "selected": winners}},
+                               session=session)
+        await nft_transaction(self.bot.db, draw)
+
+    async def _publish_raffle_result(self, raffle):
+        if raffle.get("message"):
+            channel = self.bot.get_partial_messageable(raffle["channel"])
+            message = channel.get_partial_message(raffle["message"])
+            winners = ", ".join(f"<@{winner}>" for winner in raffle["selected"])
+            try:
+                await message.edit(embed=discord.Embed(title="NFT Raffle Closed", description=
+                    f"Winners: {winners}" if winners else "No entries. The prizes returned to the host."), view=None,
+                    allowed_mentions=discord.AllowedMentions.none())
+            except (discord.NotFound, discord.Forbidden):
+                pass
+        for user in [raffle["host"], *raffle["selected"]]:
+            await self._sync_user_nft_roles(user)
+        await asyncio.to_thread(self.bot.db["nft_multi_raffles"].update_one,
+                                {"_id": raffle["_id"]}, {"$set": {"announced": True}})
+
+    @nft_group.command(name="follow", description="Get DM alerts about new listings or price changes in a collection")
+    async def nft_follow(self, ctx, collection: str, delivery: Literal["immediate", "daily"] = None):
+        collection = collection.strip().lower()
+        if not re.fullmatch(r"[a-z1-5.]{1,12}", collection):
+            await ctx.send("Enter a valid WAX collection name.", ephemeral=True)
+            return
+        user = str(ctx.author.id)
+        update = {"$setOnInsert": {"user": user, "collection": collection, "generation": uuid4().hex,
+                                   "cursor": datetime.now(timezone.utc).isoformat(), "tie": ""}}
+        if delivery:
+            update["$set"] = {"delivery": delivery}
+        await asyncio.to_thread(self.bot.db["nft_follows"].update_one, {"_id": f"{user}:{collection}"}, update, upsert=True)
+        await ctx.send(f"Following `{collection}`. Choose `daily` for the 00:00 UTC summary or "
+                       "`immediate` for priority alerts. Keep your Discord DMs open.", ephemeral=True)
+
+    @nft_group.command(name="unfollow", description="Stop DM alerts for a collection")
+    async def nft_unfollow(self, ctx, collection: str):
+        key = f"{ctx.author.id}:{collection.strip().lower()}"
+        await asyncio.to_thread(self.bot.db["nft_follows"].delete_one,
+                                {"_id": key})
+        await asyncio.to_thread(self.bot.db["alert_digest_events"].delete_many,
+                                {"owner": str(ctx.author.id), "source": f"nft:{key}", "sent": False})
+        await ctx.send("Collection alerts disabled.", ephemeral=True)
+
+    async def _send_nft_alerts(self):
+        follows = self.bot.db["nft_follows"]
+        subscriptions = await asyncio.to_thread(lambda: list(follows.find({})))
+        for sub in subscriptions:
+            query = {"collection": sub["collection"], "status": "market_locked", "listing_id": {"$exists": True},
+                     "$or": [{"listed_at": {"$gt": sub["cursor"]}},
+                             {"listed_at": sub["cursor"], "listing_id": {"$gt": sub["tie"]}}]}
+            rows = await asyncio.to_thread(lambda: list(self.user_nfts.find(query)
+                                                        .sort([("listed_at", 1), ("listing_id", 1)]).limit(10)))
+            if not rows:
+                continue
+            text = "\n".join(f"• {str(row.get('name') or 'NFT')[:55]} · {row['list_price']} {row['list_token']} · `{row['asset_id']}`" for row in rows)
+            try:
+                if sub.get("delivery") == "daily":
+                    source = f"nft:{sub['_id']}"
+                    for row in rows:
+                        await enqueue_digest(self.bot.db, sub["user"], source,
+                            f"{source}:{sub.get('generation', '')}:{row['listing_id']}:{row['listed_at']}",
+                            f"`{sub['collection']}` · {str(row.get('name') or 'NFT')[:55]} · "
+                            f"{row['list_price']} {row['list_token']} · `{row['asset_id']}`",
+                            subscription_id=sub["_id"], generation=sub.get("generation"))
+                else:
+                    user = self.bot.get_user(int(sub["user"])) or await self.bot.fetch_user(int(sub["user"]))
+                    await user.send(f"New or updated listings in `{sub['collection']}`\n{text}",
+                                    allowed_mentions=discord.AllowedMentions.none())
+            except (discord.Forbidden, discord.NotFound):
+                # Skip undeliverable alerts so they do not accumulate indefinitely.
+                pass
+            except discord.HTTPException:
+                continue
+            last = rows[-1]
+            await asyncio.to_thread(follows.update_one,
+                {"_id": sub["_id"], "cursor": sub["cursor"], "tie": sub["tie"]},
+                {"$set": {"cursor": last["listed_at"], "tie": last["listing_id"]}})
+
+    async def _process_nft_events(self):
+        raffles = self.bot.db["nft_multi_raffles"]
+        now = datetime.now(timezone.utc).isoformat()
+        due = await asyncio.to_thread(lambda: list(raffles.find(
+            {"status": "open", "closes": {"$lte": now}}, {"_id": 1}).limit(25)))
+        for raffle in due:
+            try:
+                await self._draw_multi_raffle(raffle["_id"])
+            except Exception:
+                logger.exception("Could not close raffle %s", raffle["_id"])
+        closed = await asyncio.to_thread(lambda: list(raffles.find(
+            {"status": "closed", "announced": {"$ne": True}}).limit(25)))
+        for raffle in closed:
+            try:
+                await self._publish_raffle_result(raffle)
+            except Exception:
+                logger.exception("Could not publish raffle %s", raffle["_id"])
+        await self._send_nft_alerts()
+
+    @nft_group.group(name="launch", description="NovoPangea launches and countdown reminders")
+    @commands.guild_only()
+    async def nft_launch(self, ctx):
+        if ctx.invoked_subcommand is None:
+            await self.nft_launch_list.callback(self, ctx)
+
+    @nft_launch.command(name="create", description="Publish a launch card with an optional NFT template selection")
+    @commands.has_permissions(manage_guild=True)
+    @commands.guild_only()
+    async def nft_launch_create(self, ctx, name: str, starts: str, price: str, requirements: str,
+                                url: str, templates: str = "", advance_minutes: int = 60,
+                                required_role: discord.Role = None):
+        from tools.novopangea import launch_time, template_ids, safe_https, launch_embed, launch_view
+        await ctx.defer(ephemeral=True)
+        try:
+            date = launch_time(starts)
+            if not name.strip() or len(name) > 100 or not price.strip() or len(price) > 100 or not requirements.strip() or len(requirements) > 500:
+                raise NFTActionError("Use a name up to 100 characters, announced price up to 100 and requirements up to 500.")
+            if not safe_https(url) or not 1 <= advance_minutes <= 10080:
+                raise NFTActionError("Use an HTTPS project URL and a reminder lead time from 1 minute to 7 days.")
+            selected = await self.novopangea.templates(template_ids(templates)) if templates.strip() else []
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        row = {"_id": uuid4().hex, "guild": ctx.guild.id, "channel": ctx.channel.id,
+               "creator": str(ctx.author.id), "name": name.strip(), "starts": date.isoformat(),
+               "price": price.strip(), "requirements": requirements.strip(), "url": url,
+               "templates": selected, "advance": advance_minutes, "cancelled": False,
+               "required_role": required_role.id if required_role else None}
+        await asyncio.to_thread(self.bot.db["novo_launches"].insert_one, row)
+        try:
+            message = await ctx.channel.send(embed=launch_embed(row), view=launch_view(row["_id"]),
+                                             allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            await asyncio.to_thread(self.bot.db["novo_launches"].update_one, {"_id": row["_id"]},
+                                    {"$set": {"cancelled": True}})
+            await ctx.send("Could not publish the launch. Check my channel permissions.", ephemeral=True)
+            return
+        await asyncio.to_thread(self.bot.db["novo_launches"].update_one, {"_id": row["_id"]},
+                                {"$set": {"message": message.id}})
+        await ctx.send(f"Launch published: {message.jump_url}", ephemeral=True)
+
+    @nft_launch.command(name="list", description="See upcoming launches in this server")
+    @commands.guild_only()
+    async def nft_launch_list(self, ctx):
+        await ctx.defer(ephemeral=True)
+        rows = await asyncio.to_thread(lambda: list(self.bot.db["novo_launches"].find(
+            {"guild": ctx.guild.id, "cancelled": False, "starts": {"$gt": datetime.now(timezone.utc).isoformat()}}
+        ).sort("starts", 1).limit(15)))
+        lines = [f"**{row['name']}** · <t:{int(datetime.fromisoformat(row['starts']).timestamp())}:R>\n`{row['_id']}`" for row in rows]
+        await ctx.send("\n".join(lines) or "No upcoming launches in this server.", ephemeral=True)
+
+    @nft_launch.command(name="show", description="Open a launch card and subscribe to its reminder")
+    @commands.guild_only()
+    async def nft_launch_show(self, ctx, launch_id: str):
+        from tools.novopangea import launch_embed, launch_view
+        await ctx.defer(ephemeral=True)
+        row = await asyncio.to_thread(self.bot.db["novo_launches"].find_one,
+                                      {"_id": launch_id, "guild": ctx.guild.id, "cancelled": False})
+        if not row:
+            await ctx.send("No active launch with that ID in this server.", ephemeral=True)
+            return
+        await ctx.send(embed=launch_embed(row), view=launch_view(launch_id), ephemeral=True)
+
+    @nft_launch.command(name="cancel", description="Cancel a launch and its pending reminders")
+    @commands.has_permissions(manage_guild=True)
+    @commands.guild_only()
+    async def nft_launch_cancel(self, ctx, launch_id: str):
+        await ctx.defer(ephemeral=True)
+        row = await asyncio.to_thread(self.bot.db["novo_launches"].find_one,
+                                      {"_id": launch_id, "guild": ctx.guild.id, "cancelled": False})
+        if not row:
+            await ctx.send("No active launch with that ID in this server.", ephemeral=True)
+            return
+        await asyncio.to_thread(self.bot.db["novo_launches"].update_one, {"_id": launch_id},
+                                {"$set": {"cancelled": True}})
+        await asyncio.to_thread(self.bot.db["novo_launch_reminders"].update_many, {"launch_id": launch_id},
+                                {"$set": {"active": False, "status": "cancelled"}})
+        if row.get("message"):
+            try:
+                message = self.bot.get_partial_messageable(row["channel"]).get_partial_message(row["message"])
+                await message.edit(embed=discord.Embed(title=row["name"], description="This launch was cancelled."),
+                                   view=None)
+            except discord.HTTPException:
+                pass
+        await ctx.send("Launch cancelled.", ephemeral=True)
+
+    @nft_launch.command(name="checkin", description="Record your check-in during the first day of a launch")
+    @commands.guild_only()
+    async def nft_launch_checkin(self, ctx, launch_id: str):
+        await ctx.defer(ephemeral=True)
+        row = await asyncio.to_thread(self.bot.db["novo_launches"].find_one,
+                                      {"_id": launch_id, "guild": ctx.guild.id, "cancelled": False})
+        now = datetime.now(timezone.utc)
+        if not row or not datetime.fromisoformat(row["starts"]) <= now <= datetime.fromisoformat(row["starts"]) + timedelta(days=1):
+            await ctx.send("Check-in opens at the launch and lasts 24 hours.", ephemeral=True)
+            return
+        if row.get("required_role") and not ctx.author.get_role(row["required_role"]):
+            await ctx.send("You need the launch's required role to check in.", ephemeral=True)
+            return
+        user_id = str(ctx.author.id)
+        await asyncio.to_thread(self.bot.db["novo_launch_checkins"].update_one, {"_id": f"{launch_id}:{user_id}"},
+            {"$setOnInsert": {"launch_id": launch_id, "user_id": user_id, "at": now.isoformat()}}, upsert=True)
+        await ctx.send("Check-in recorded in your passport.", ephemeral=True)
+
+    @nft_group.group(name="passport", description="Your NovoPangea passport and privacy choices")
+    async def nft_passport(self, ctx):
+        if ctx.invoked_subcommand is None:
+            await self.nft_passport_show.callback(self, ctx)
+
+    @nft_passport.command(name="link", description="Start an ownership check for your external WAX account")
+    async def nft_passport_link(self, ctx, account: str):
+        await ctx.defer(ephemeral=True)
+        try:
+            nonce = await self.novopangea.start_link(str(ctx.author.id), account.strip().lower())
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        embed = discord.Embed(title="Verify your WAX account", description=
+            f"Within 30 minutes, transfer **one NFT from your own account `{account}`** to "
+            f"the DCORE vault **`{WAX_ACCOUNT}`** with this exact memo:\n```{nonce}```\n"
+            "The NFT will be deposited into your DCORE inventory after verification. "
+            "Use a supported, non-blocked collection. You can later withdraw it through /nft withdraw.\n\n"
+            "After the transfer is indexed and DCORE scans the deposit, run **/nft passport confirm**. "
+            "Verification requires MongoDB transactions.")
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @nft_passport.command(name="confirm", description="Verify your NFT transfer and link the WAX account")
+    async def nft_passport_confirm(self, ctx):
+        await ctx.defer(ephemeral=True)
+        try:
+            account = await self.novopangea.confirm_link(str(ctx.author.id))
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        await ctx.send(f"Verified **{account}**. Your NFT is in your DCORE inventory. Open /nft passport show or /nft album show.",
+                       ephemeral=True)
+
+    @nft_passport.command(name="unlink", description="Remove your external WAX account from the passport")
+    async def nft_passport_unlink(self, ctx):
+        await ctx.defer(ephemeral=True)
+        try:
+            await self.novopangea.unlink(str(ctx.author.id))
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        await ctx.send("External WAX account unlinked. Your passport is private.", ephemeral=True)
+
+    @nft_passport.command(name="privacy", description="Choose which passport sections other members can see")
+    async def nft_passport_privacy(self, ctx, public: bool, collection: bool = False,
+                                   events: bool = False, achievements: bool = False, account: bool = False):
+        await ctx.defer(ephemeral=True)
+        await asyncio.to_thread(self.bot.db["novo_passports"].update_one, {"_id": str(ctx.author.id)},
+            {"$set": {"public": public, "show_collection": collection, "show_events": events,
+                      "show_achievements": achievements, "show_account": account}}, upsert=True)
+        await ctx.send("Passport privacy choices saved. Unselected sections stay private.", ephemeral=True)
+
+    @nft_passport.command(name="show", description="View your passport or the sections another member shares")
+    async def nft_passport_show(self, ctx, member: discord.User = None):
+        from tools.novopangea import COLLECTION
+        await ctx.defer(ephemeral=True)
+        member = member or ctx.author
+        user_id, own = str(member.id), member.id == ctx.author.id
+        profile = await asyncio.to_thread(self.bot.db["novo_passports"].find_one, {"_id": user_id}) or {}
+        if not own and not profile.get("public"):
+            await ctx.send("That member's passport is private.", ephemeral=True)
+            return
+        card = discord.Embed(title=f"{member.display_name[:90]}'s NovoPangea passport", color=EMBED_COLOR)
+        if own or profile.get("show_account"):
+            card.add_field(name="Verified WAX account", value=profile.get("wax_account") or "Not linked", inline=False)
+        needs_collection = own or profile.get("show_collection") or profile.get("show_achievements")
+        owned = None
+        if needs_collection:
+            try:
+                _, owned = await self.novopangea.holdings(user_id)
+            except NFTActionError:
+                card.add_field(name="Collection data", value="WAX NFT data is temporarily unavailable.", inline=False)
+        if (own or profile.get("show_collection")) and owned is not None:
+            card.add_field(name=COLLECTION, value=f"{len(owned)} NFTs · {len(set(owned.values()) - {''})} different templates", inline=False)
+        if own or profile.get("show_events"):
+            checkins = await asyncio.to_thread(self.bot.db["novo_launch_checkins"].count_documents, {"user_id": user_id})
+            entries = await asyncio.to_thread(self.bot.db["nft_multi_raffles"].count_documents, {"entrants": user_id})
+            card.add_field(name="Community participation", value=f"{checkins} launch check-ins · {entries} multi-prize raffle entries", inline=False)
+        if own or profile.get("show_achievements"):
+            certificate = await asyncio.to_thread(self.bot.db["academy_certificates"].find_one,
+                                                 {"user_id": user_id, "earned_at": {"$exists": True}}, {"_id": 1})
+            achievements = []
+            if profile.get("wax_account"):
+                achievements.append("Verified WAX account")
+            if owned:
+                achievements.append("NovoPangea collector")
+                sets = await asyncio.to_thread(lambda: list(self.bot.db["novo_album_sets"].find({}).limit(25)))
+                held = set(owned.values())
+                achievements.extend(f"Album complete: {row['name']}" for row in sets
+                                    if all(template["id"] in held for template in row["templates"]))
+            if certificate:
+                achievements.append("Crypto Academy graduate")
+            card.add_field(name="Achievements", value="\n".join(achievements)[:1000] or "No achievements recorded yet.", inline=False)
+        if not card.fields:
+            card.description = "This member has a public passport with no sections shared."
+        if own:
+            card.set_footer(text="Choose what others see with /nft passport privacy")
+        await ctx.send(embed=card, ephemeral=True)
+
+    @nft_group.group(name="album", description="Collect template sets from novopangeaio")
+    async def nft_album(self, ctx):
+        if ctx.invoked_subcommand is None:
+            await self.nft_album_sets.callback(self, ctx)
+
+    @nft_album.command(name="define", description="Project owner: define a NovoPangea template set")
+    async def nft_album_define(self, ctx, set_id: str, name: str, templates: str):
+        from tools.novopangea import template_ids
+        if not self._is_bot_owner(ctx.author.id):
+            await ctx.send("Only the DCORE project owner can define official album sets.", ephemeral=True)
+            return
+        await ctx.defer(ephemeral=True)
+        if not re.fullmatch(r"[a-z0-9_-]{1,32}", set_id) or not name.strip() or len(name) > 80:
+            await ctx.send("Use a short lowercase set ID and a name up to 80 characters.", ephemeral=True)
+            return
+        try:
+            selected = await self.novopangea.templates(template_ids(templates))
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        await asyncio.to_thread(self.bot.db["novo_album_sets"].update_one, {"_id": set_id},
+            {"$set": {"name": name.strip(), "templates": selected}}, upsert=True)
+        await ctx.send(f"Album **{name}** saved. Open it with /nft album show set_id:{set_id}", ephemeral=True)
+
+    @nft_album.command(name="sets", description="List the template sets defined by the NovoPangea project")
+    async def nft_album_sets(self, ctx):
+        await ctx.defer(ephemeral=True)
+        rows = await asyncio.to_thread(lambda: list(self.bot.db["novo_album_sets"].find({}).limit(25)))
+        await ctx.send("\n".join(f"**{row['name']}** · {len(row['templates'])} templates · `{row['_id']}`" for row in rows)
+                       or "No official album sets have been defined yet.", ephemeral=True)
+
+    @nft_album.command(name="show", description="See the pieces you hold and the templates missing from a set")
+    async def nft_album_show(self, ctx, set_id: str = None):
+        from tools.novopangea import MissingFollowButton
+        if not set_id:
+            await self.nft_album_sets.callback(self, ctx)
+            return
+        await ctx.defer(ephemeral=True)
+        user_id = str(ctx.author.id)
+        try:
+            row, missing, _ = await self.novopangea.album(user_id, set_id)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        missing_ids = {template["id"] for template in missing}
+        card = discord.Embed(title=row["name"], color=EMBED_COLOR,
+            description=f"**{len(row['templates']) - len(missing)}/{len(row['templates'])} templates collected**\n"
+                        "Includes your DCORE inventory and the external WAX account verified in your passport.")
+        for template in row["templates"]:
+            card.add_field(name=("Missing · " if template["id"] in missing_ids else "Collected · ") + template["name"],
+                           value=f"Template `{template['id']}`", inline=False)
+        view = discord.ui.View(timeout=300)
+        if missing:
+            view.add_item(MissingFollowButton(self.novopangea, user_id, set_id))
+        await ctx.send(embed=card, view=view if view.children else None, ephemeral=True)
+
+    @nft_album.command(name="follow", description="Notify me about market listings for missing album pieces")
+    async def nft_album_follow(self, ctx, set_id: str):
+        await ctx.defer(ephemeral=True)
+        try:
+            await self.novopangea.follow_album(str(ctx.author.id), set_id)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+            return
+        await ctx.send("Missing-piece alerts enabled. Keep Discord DMs open.", ephemeral=True)
+
+    @nft_album.command(name="unfollow", description="Disable missing-piece alerts for an album")
+    async def nft_album_unfollow(self, ctx, set_id: str):
+        await ctx.defer(ephemeral=True)
+        await asyncio.to_thread(self.bot.db["novo_album_follows"].delete_one,
+                                {"_id": f"{ctx.author.id}:{set_id}"})
+        await ctx.send("Album alerts disabled.", ephemeral=True)
+
+    @tasks.loop(seconds=60)
+    async def novopangea_tick(self):
+        try:
+            await self.novopangea.launch_reminders()
+        except Exception:
+            logger.exception("NovoPangea launch reminders failed")
+
+    @novopangea_tick.before_loop
+    async def before_novopangea_tick(self):
+        await self.bot.wait_until_ready()
+
+    @tasks.loop(seconds=180)
+    async def novopangea_album_tick(self):
+        try:
+            await self.novopangea.album_alerts()
+        except Exception:
+            logger.exception("NovoPangea album alerts failed")
+
+    @novopangea_album_tick.before_loop
+    async def before_novopangea_album_tick(self):
+        await self.bot.wait_until_ready()
+
+
+    @nft_group.command(name="history", description="See recent NFT activity and pending withdrawals")
+    async def nft_history(self, ctx):
+        await ctx.defer(ephemeral=True)
+        user = str(ctx.author.id)
+        def load():
+            pending = list(self.user_nfts.find({"user_id": user, "status": "withdraw_pending"},
+                                               {"asset_id": 1, "withdraw_to": 1}).limit(10))
+            events = list(self.user_nfts.aggregate([
+                {"$match": {"$or": [{"nft_history.from": user}, {"nft_history.to": user}]}},
+                {"$unwind": "$nft_history"},
+                {"$match": {"$or": [{"nft_history.from": user}, {"nft_history.to": user}]}},
+                {"$sort": {"nft_history.at": -1}}, {"$limit": 15},
+                {"$project": {"asset_id": 1, "nft_history": 1}},
+            ]))
+            return pending, events
+        pending, events = await asyncio.to_thread(load)
+        embed = discord.Embed(title="Your NFT History", description="\n".join(
+            f"`{row['nft_history']['at'][:10]}` · {row['nft_history']['kind'].title()} · `{row['asset_id']}`"
+            for row in events) or "No recorded NFT activity yet.")
+        if pending:
+            embed.add_field(name="Pending withdrawals", value="\n".join(
+                f"`{row['asset_id']}` → `{row.get('withdraw_to', 'unknown')}`" for row in pending), inline=False)
+        await ctx.send(embed=embed, ephemeral=True)
+
+
     @nft_group.command(name="balance", description="View your NFT collection")
     async def nft_balance(self, ctx: commands.Context):
         user_id = str(ctx.author.id)
@@ -1974,81 +2577,62 @@ class NFTWallet(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
             return
 
-        loop = asyncio.get_event_loop()
-        nfts = await loop.run_in_executor(None, self._sync_get_user_nfts, user_id)
-
-        if nfts is None or len(nfts) == 0:
-            embed = discord.Embed(title="🎨 Your NFTs", description="None yet — try `/nft deposit`.", color=EMBED_COLOR)
-            embed.set_footer(text="DTEMPEST NFT")
-            await ctx.send(embed=embed, ephemeral=True)
-            return
-
-        view = NFTBalancePaginationView(ctx, nfts)
-        await ctx.send(embed=view.get_embed_for_page(0), view=view, ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        refreshed = await self.refresh_deposits()
+        nfts = await asyncio.to_thread(self._sync_get_user_nfts, user_id)
+        from tools.nft_inventory import NFTInventoryView
+        view = NFTInventoryView(ctx, nfts, self)
+        view.sync_pending = not refreshed
+        embed, file = await view.payload()
+        try:
+            if file:
+                await ctx.send(embed=embed, view=view, file=file, ephemeral=True)
+            else:
+                await ctx.send(embed=embed, view=view, ephemeral=True)
+        finally:
+            if file:
+                file.close()
 
     @nft_group.command(name="info", description="Look up a specific NFT")
     async def nft_info(self, ctx: commands.Context, asset_id: str):
-        payload = {"asset_ids": [asset_id]}
-
-        for rpc in WAX_NFT_RPC:
-            try:
-                url = f"{rpc}/atomicassets/getassets"
-                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session:
-                    async with session.post(url, json=payload) as resp:
-                        if resp.status == 200:
-                            data = await resp.json()
-                            if data.get("assets"):
-                                nft = data["assets"][0]
-                                nft_name = nft.get("name") or "Unnamed"
-                                collection = nft.get("collection", {}).get("name", "Unknown")
-                                owner = nft.get("owner", "Unknown")
-
-                                embed = discord.Embed(title=f"🎨 {nft_name}", color=EMBED_COLOR)
-                                embed.add_field(name="Asset ID", value=f"```{asset_id}```", inline=False)
-                                embed.add_field(name="Collection", value=collection, inline=True)
-                                embed.add_field(name="Owner", value=f"```{owner}```", inline=True)
-
-                                if "data" in nft:
-                                    img = nft["data"].get("img") or nft["data"].get("image")
-                                    if img:
-                                        embed.set_image(url=img)
-
-                                embed.set_footer(text="DTEMPEST NFT")
-                                await ctx.send(embed=embed, ephemeral=True)
-                                return
-            except Exception as e:
-                logger.warning(f"NFT info API error: {e}")
-                continue
-
-        embed = discord.Embed(title="❌ Not Found", description=f"No NFT: {asset_id}", color=ERROR_COLOR)
+        await ctx.defer(ephemeral=True)
+        if not re.fullmatch(r"[1-9][0-9]{0,18}", asset_id):
+            return await ctx.send("Enter a numeric WAX asset ID.", ephemeral=True)
+        try:
+            nft = await self.novopangea.api("/assets/" + asset_id)
+        except NFTActionError as exc:
+            return await ctx.send(str(exc), ephemeral=True)
+        if str(nft.get("asset_id")) != asset_id:
+            return await ctx.send("WAX could not confirm that asset ID.", ephemeral=True)
+        collection = nft.get("collection") or {}
+        embed = discord.Embed(title=str(nft.get("name") or "NFT")[:256], color=EMBED_COLOR)
+        embed.add_field(name="Asset ID", value=asset_id)
+        embed.add_field(name="Collection", value=collection.get("collection_name") or "Unknown")
+        embed.add_field(name="On-chain owner", value=nft.get("owner") or "Unknown")
+        if image := _nft_image(nft):
+            embed.set_image(url=image)
         await ctx.send(embed=embed, ephemeral=True)
 
-    @nft_group.command(name="pending", description="See unclaimed NFT deposits")
+    @nft_group.command(name="pending", description="Check your own pending WAX NFT deposits")
     async def nft_pending(self, ctx: commands.Context):
-        if self.user_nfts is None:
-            embed = discord.Embed(title="❌ Error", description="Database not ready.", color=ERROR_COLOR)
-            await ctx.send(embed=embed, ephemeral=True)
-            return
-
-        loop = asyncio.get_event_loop()
-        pending = await loop.run_in_executor(
-            None,
-            lambda: list(self.user_nfts.find({"status": "pending_claim"}))
-        )
-
-        embed = discord.Embed(title="⏳ Unclaimed NFTs", color=EMBED_COLOR)
-
+        await ctx.defer(ephemeral=True)
+        uid = str(ctx.author.id)
+        refreshed = await self.refresh_deposits()
+        def pending_for_user():
+            memo = self.deposits.memos.get(uid)
+            return list(self.user_nfts.find({"$or": [
+                {"status": "pending_claim", "user_id": None, "deposit_memo": memo},
+                {"status": "blocked", "attempted_by": uid}
+            ]}, {"asset_id": 1, "status": 1}).limit(10))
+        pending = await asyncio.to_thread(pending_for_user)
+        embed = discord.Embed(title="DCORE · Your pending NFTs", color=EMBED_COLOR)
+        embed.description = ("Check `/nft balance` for confirmed deposits." if refreshed else
+                             "WAX check pending. Showing stored records.")
+        for row in pending:
+            label = "Blocked collection · Contact support" if row["status"] == "blocked" else "Recheck with /nft claim"
+            embed.add_field(name=str(row["asset_id"]), value=label, inline=False)
         if not pending:
-            embed.add_field(name="Info", value="Nothing pending — try `/nft deposit`.", inline=False)
-        else:
-            for nft in pending[:5]:
-                embed.add_field(
-                    name=f"📦 {nft.get('name', 'Unnamed')}",
-                    value=f"ID: ```{nft.get('asset_id')}```\nClaim with `/nft claim {nft.get('asset_id')}`",
-                    inline=False
-                )
-
-        embed.set_footer(text="DTEMPEST NFT")
+            embed.add_field(name="No pending records", value="Missing a deposit? Use `/nft claim` with the asset ID.")
         await ctx.send(embed=embed, ephemeral=True)
 
     @nft_group.command(name="collections", description="This vault takes any WAX collection — see what's blocked, if anything")
@@ -2070,56 +2654,68 @@ class NFTWallet(commands.Cog):
     @nft_group.group(name="role", description="Auto-give a role to whoever owns an NFT from a collection (server admin)")
     async def nft_role_group(self, ctx: commands.Context):
         if ctx.invoked_subcommand is None:
-            await self.nft_role_list(ctx)
+            await self.nft_role_list.callback(self, ctx)
 
-    @nft_role_group.command(name="set", description="Give a role automatically to owners of a collection (admin)")
-    @commands.has_permissions(manage_guild=True)
-    @discord.app_commands.describe(collection_name="WAX collection name", role="Role to grant/remove automatically")
-    async def nft_role_set(self, ctx: commands.Context, collection_name: str, role: discord.Role):
-        if not ctx.guild:
-            await ctx.send("❌ This only works in a server.", ephemeral=True)
-            return
-
+    @nft_role_group.command(name="set", description="Configure an NFT holder role with a minimum count and optional template")
+    @commands.has_guild_permissions(manage_guild=True, manage_roles=True)
+    @commands.guild_only()
+    async def nft_role_set(self, ctx: commands.Context, collection_name: str, role: discord.Role,
+                           min_count: int = 1, template_id: str = None,
+                           source: Literal["both", "wallet", "vault"] = "both"):
+        await ctx.defer(ephemeral=True)
         collection_name = collection_name.strip().lower()
-        if not collection_name:
-            await ctx.send("Collection name can't be empty.", ephemeral=True)
+        try:
+            validate_role(ctx, role)
+            if not re.fullmatch(r"[a-z1-5.]{1,12}", collection_name) or not 1 <= min_count <= 10000:
+                raise NFTActionError("Enter a valid WAX collection name and a minimum count from 1 to 10,000.")
+            if template_id and not re.fullmatch(r"[0-9]{1,20}", template_id):
+                raise NFTActionError("Enter a numeric template ID.")
+            path = f"/templates/{collection_name}/{template_id}" if template_id else f"/collections/{collection_name}"
+            metadata = await self.novopangea.api(path)
+            if not isinstance(metadata, dict):
+                raise NFTActionError("Could not validate that WAX collection or template.")
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
             return
+        await asyncio.to_thread(self.bot.db["nft_guild_roles"].update_one,
+            {"_id": f"{ctx.guild.id}:{collection_name}"},
+            {"$set": {"guild_id": str(ctx.guild.id), "collection": collection_name,
+                      "role_id": str(role.id), "min_count": min_count, "template_id": template_id,
+                      "source": source, "revision": uuid4().hex, "configured_by": str(ctx.author.id),
+                      "configured_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+        self.holder_roles.next_sweep = 0
+        await ctx.send(f"Holder role configured: **{collection_name}** → {role.mention}. "
+                       f"Minimum: {min_count} NFT(s). Source: **{source}**."
+                       + (f" Template: `{template_id}`." if template_id else "")
+                       + "\nExternal wallets must be verified through /nft passport link. "
+                         "DCORE checks hourly and removes the role when requirements are no longer met. "
+                         "Use a role dedicated to automatic eligibility.", ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
 
-        if role >= ctx.guild.me.top_role:
-            await ctx.send(
-                f"❌ I can't manage **{role.name}** — it's above my highest role. Move my role above it first.",
-                ephemeral=True
-            )
+    @nft_role_group.command(name="check", description="Refresh your NFT holder and liquidity roles in this server")
+    @commands.guild_only()
+    async def nft_role_check(self, ctx: commands.Context):
+        await ctx.defer(ephemeral=True)
+        results = await self.holder_roles.interactive_check(str(ctx.author.id), ctx.guild.id)
+        if ctx.interaction:
+            await ctx.send(embed=await self.holder_roles.member_status(ctx.guild, ctx.author.id), ephemeral=True,
+                           allowed_mentions=discord.AllowedMentions.none())
+        else:
+            await ctx.send("Role check complete. Use /nft role status to see your private results."
+                           if results else "No eligibility roles are configured in this server.")
+
+    @nft_role_group.command(name="status", description="Privately inspect your holder and liquidity checks")
+    @commands.guild_only()
+    async def nft_role_status(self, ctx, role: discord.Role = None):
+        if not ctx.interaction:
+            await ctx.send("Use /nft role status to see your results privately.")
             return
-
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None,
-            lambda: self.bot.db['nft_guild_roles'].update_one(
-                {"_id": f"{ctx.guild.id}:{collection_name}"},
-                {"$set": {
-                    "guild_id": str(ctx.guild.id),
-                    "collection": collection_name,
-                    "role_id": str(role.id),
-                    "configured_by": str(ctx.author.id),
-                    "configured_at": datetime.now(timezone.utc).isoformat(),
-                }},
-                upsert=True
-            )
-        )
-
-        embed = discord.Embed(
-            title="✅ Auto-Role Set",
-            description=f"Anyone holding an NFT from **{collection_name}** gets {role.mention} automatically — and loses it if they no longer do.",
-            color=SUCCESS_COLOR,
-            timestamp=datetime.now(timezone.utc)
-        )
-        embed.set_footer(text="DTEMPEST NFT • Server config")
-        await ctx.send(embed=embed)
-        logger.info(f"NFT auto-role set in guild {ctx.guild.id}: {collection_name} -> role {role.id}")
+        await ctx.defer(ephemeral=True)
+        embed = await self.holder_roles.member_status(ctx.guild, ctx.author.id, role.id if role else None)
+        await ctx.send(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @nft_role_group.command(name="remove", description="Stop auto-granting a role for a collection (admin)")
-    @commands.has_permissions(manage_guild=True)
+    @commands.has_guild_permissions(manage_guild=True, manage_roles=True)
     async def nft_role_remove(self, ctx: commands.Context, collection_name: str):
         if not ctx.guild:
             await ctx.send("❌ This only works in a server.", ephemeral=True)
@@ -2159,65 +2755,93 @@ class NFTWallet(commands.Cog):
             for cfg in configs:
                 role = ctx.guild.get_role(int(cfg.get("role_id", 0)))
                 role_text = role.mention if role else "*(role deleted)*"
-                lines.append(f"📁 **{cfg.get('collection')}** → {role_text}")
-            embed.description = "\n".join(lines)
-        embed.set_footer(text="DTEMPEST NFT")
+                lines.append(f"📁 **{cfg.get('collection')}** → {role_text} · "
+                             f"minimum {cfg.get('min_count', 1)} · source {cfg.get('source', 'vault')}"
+                             + (f" · template {cfg['template_id']}" if cfg.get('template_id') else ""))
+            embed.description = "\n".join(lines)[:4000]
+        embed.set_footer(text="DCORE · NOVODIGITAL")
         await ctx.send(embed=embed, ephemeral=True)
 
     async def _sync_user_nft_roles(self, user_id: str):
-        """Grants/revokes every configured auto-role across every server that
-        shares this bot with the user, based on what they currently own —
-        called after any deposit, claim, withdraw, or raffle win/loss."""
-        if self.user_nfts is None or self.bot.db is None:
-            return
-        loop = asyncio.get_event_loop()
+        await self.holder_roles.sync_user(str(user_id))
 
-        # "claimed" (via /nft claim), "airdrop_locked" and "market_locked"
-        # (still theirs, just temporarily unavailable) all count as owned —
-        # only "pending_claim", "withdrawn" and "blocked" don't.
-        owned_docs = await loop.run_in_executor(
-            None,
-            lambda: list(self.user_nfts.find(
-                {"user_id": user_id, "status": {"$in": ["deposited", "claimed", "airdrop_locked", "market_locked"]}},
-                {"collection": 1}
-            ))
-        )
-        owned_collections = {d.get("collection") for d in owned_docs if d.get("collection")}
-
-        configs = await loop.run_in_executor(None, lambda: list(self.bot.db['nft_guild_roles'].find({})))
-        if not configs:
-            return
-
+    @tasks.loop(seconds=30)
+    async def holder_role_tick(self):
+        # Complete hourly passes in small batches; do not wait an hour between batches.
         try:
-            member_int_id = int(user_id)
-        except (TypeError, ValueError):
+            await self.holder_roles.sweep()
+        except Exception:
+            logger.exception("Holder / liquidity role reconciliation failed")
+
+    @holder_role_tick.before_loop
+    async def before_holder_role_tick(self):
+        await self.bot.wait_until_ready()
+
+    @commands.hybrid_group(name="lp_role", description="Configure roles for verified WAX Alcor liquidity providers")
+    @commands.guild_only()
+    async def lp_role(self, ctx):
+        await self.lp_role_list.callback(self, ctx)
+
+    @lp_role.command(name="set", description="Assign a role for an Alcor WAX pool with an optional USD principal minimum")
+    @commands.has_guild_permissions(manage_guild=True, manage_roles=True)
+    @commands.guild_only()
+    async def lp_role_set(self, ctx, pool_id: int, role: discord.Role, min_usd: float = 0.0,
+                          in_range_only: bool = False):
+        await ctx.defer(ephemeral=True)
+        try:
+            validate_role(ctx, role)
+            if pool_id < 1 or pool_id > 2**53 - 1 or not math.isfinite(min_usd) or min_usd < 0:
+                raise NFTActionError("Use a positive pool ID and a non-negative USD minimum.")
+            pool = await self.holder_roles.pool(pool_id)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
             return
+        pair = " / ".join(f"{pool[key]['symbol']}@{pool[key]['contract']}" for key in ("tokenA", "tokenB"))
+        await asyncio.to_thread(self.bot.db["alcor_guild_roles"].update_one,
+            {"_id": f"{ctx.guild.id}:{pool_id}"},
+            {"$set": {"guild_id": str(ctx.guild.id), "pool_id": pool_id, "role_id": str(role.id),
+                      "min_usd": min_usd, "in_range_only": in_range_only, "pair": pair,
+                      "revision": uuid4().hex, "configured_by": str(ctx.author.id)}}, upsert=True)
+        self.holder_roles.position_cache.pop(str(pool_id), None)
+        self.holder_roles.next_sweep = 0
+        await ctx.send(f"Liquidity role configured: pool **{pool_id} · {pair}** → {role.mention}.\n"
+                       f"Minimum principal: **{min_usd:g} USD**, excluding unclaimed fees. "
+                       f"In-range positions only: **{in_range_only}**.\n"
+                       "Every hour, DCORE checks open positions owned by the WAX account verified in your passport. "
+                       "The role is removed when the configured liquidity requirements are no longer met. "
+                       "Use /lp_role check to refresh your roles. Use a dedicated eligibility role.",
+                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-        for cfg in configs:
-            try:
-                guild = self.bot.get_guild(int(cfg.get("guild_id", 0)))
-                if not guild:
-                    continue
-                member = guild.get_member(member_int_id)
-                if not member:
-                    continue
-                role = guild.get_role(int(cfg.get("role_id", 0)))
-                if not role:
-                    continue
+    @lp_role.command(name="remove", description="Stop managing this pool's role; members keep their existing roles")
+    @commands.has_guild_permissions(manage_guild=True, manage_roles=True)
+    @commands.guild_only()
+    async def lp_role_remove(self, ctx, pool_id: int):
+        result = await asyncio.to_thread(self.bot.db["alcor_guild_roles"].delete_one,
+                                         {"_id": f"{ctx.guild.id}:{pool_id}"})
+        await ctx.send("Liquidity rule removed. Existing roles are kept for manual management."
+                       if result.deleted_count else "No rule for that pool in this server.", ephemeral=True)
 
-                has_role = role in member.roles
-                should_have = cfg.get("collection") in owned_collections
+    @lp_role.command(name="list", description="View this server's WAX Alcor liquidity role requirements")
+    @commands.guild_only()
+    async def lp_role_list(self, ctx):
+        await ctx.defer(ephemeral=True)
+        rules = await asyncio.to_thread(lambda: list(self.bot.db["alcor_guild_roles"].find(
+            {"guild_id": str(ctx.guild.id)}).limit(30)))
+        lines = [f"Pool **{row['pool_id']}** · {row.get('pair', '')} → <@&{row['role_id']}> · "
+                 f"minimum {row.get('min_usd', 0):g} USD · in-range only: {row.get('in_range_only', False)}"
+                 for row in rules]
+        await ctx.send("\n".join(lines)[:1900] or "No liquidity roles configured.", ephemeral=True,
+                       allowed_mentions=discord.AllowedMentions.none())
 
-                if should_have and not has_role:
-                    await member.add_roles(role, reason="NFT collection auto-role")
-                    logger.info(f"NFT auto-role: granted {role.name} to {user_id} in {guild.name}")
-                elif not should_have and has_role:
-                    await member.remove_roles(role, reason="No longer owns an NFT from this collection")
-                    logger.info(f"NFT auto-role: removed {role.name} from {user_id} in {guild.name}")
-            except discord.Forbidden:
-                logger.warning(f"NFT auto-role: missing permission in guild {cfg.get('guild_id')}")
-            except Exception as e:
-                logger.warning(f"NFT auto-role sync error for {user_id}: {e}")
+    @lp_role.command(name="check", description="Refresh your NFT holder and liquidity roles in this server")
+    @commands.guild_only()
+    async def lp_role_check(self, ctx):
+        await self.nft_role_check.callback(self, ctx)
+
+    @lp_role.command(name="status", description="Privately inspect your holder and liquidity checks")
+    @commands.guild_only()
+    async def lp_role_status(self, ctx, role: discord.Role = None):
+        await self.nft_role_status.callback(self, ctx, role)
 
     @nft_group.command(name="block", description="Block an NFT collection from being credited (bot owner only)", with_app_command=False)
     async def nft_block_collection(self, ctx: commands.Context, collection_name: str):

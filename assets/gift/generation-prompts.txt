@@ -1,0 +1,6 @@
+DCORE gift card background — generated with imagegen
+
+Create a premium panoramic 2.5:1 DCORE sci-fi gift card illustration background. Match reference robot mascot helmet precisely: tall violet armored fins, dark metallic face, cyan luminous eyes, purple armor, D chest emblem. RIGHT 42%: friendly heroic robot offering an elaborate luminous purple metallic gift box with luxurious gold ribbon and bow, cyan energy shining from the lid, tiny floating stars and confetti, warm generous celebratory feeling, cinematic polished 3D game art. LEFT 56%: calm empty very dark midnight navy background for later dynamic amount, sender, recipient and personal message overlay. Ornate angular violet and cyan HUD border with restrained gold accents around edges, richly detailed but keep left background clean. No text, digits, captions, labels, watermark or logos except D on mascot chest. Full rectangular artwork, not mockup.
+
+Reference: dashboard/public/logo.png. Original preserved in source/background.png.
+Production background: gift-background.jpg, resized to 1200 x 480.

@@ -15,6 +15,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from tools.embeds import EMBED_COLOR, SUCCESS_COLOR, ERROR_COLOR, WARNING_COLOR, FOOTER_TEXT
+from tools.ticket_forms import TicketCategoryView
 
 log = logging.getLogger("tickets")
 
@@ -32,7 +33,8 @@ class TicketPanelView(View):
 
     @discord.ui.button(label="Open Ticket", emoji="🎫", style=discord.ButtonStyle.primary, custom_id=PANEL_OPEN_CUSTOM_ID)
     async def open_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.cog.create_ticket(interaction, reason=None)
+        await interaction.response.send_message('Choose the type of support you need.',
+            view=TicketCategoryView(self.cog, interaction.user.id), ephemeral=True)
 
 
 class TicketControlView(View):
@@ -45,6 +47,10 @@ class TicketControlView(View):
     @discord.ui.button(label="Close Ticket", emoji="🔒", style=discord.ButtonStyle.danger, custom_id=TICKET_CLOSE_CUSTOM_ID)
     async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.cog.close_ticket(interaction, reason="Closed via button")
+
+    @discord.ui.button(label="Take ticket", style=discord.ButtonStyle.primary, custom_id="dcore:ticket:claim")
+    async def take_ticket(self, interaction, button):
+        await self.cog.assign_ticket(interaction, interaction.user, claim=True)
 
 
 class CSATButton(discord.ui.Button):
@@ -113,7 +119,7 @@ class Tickets(commands.Cog):
     # Shared logic — called by both the slash/prefix commands and the
     # persistent panel/close buttons, so behavior stays identical either way.
     # ------------------------------------------------------------------
-    async def create_ticket(self, ctx_or_interaction, reason: str | None):
+    async def create_ticket(self, ctx_or_interaction, reason: str | None, *, category='general', details=None):
         is_interaction = isinstance(ctx_or_interaction, discord.Interaction)
         guild = ctx_or_interaction.guild
         user = ctx_or_interaction.user if is_interaction else ctx_or_interaction.author
@@ -195,10 +201,14 @@ class Tickets(commands.Cog):
             "awaiting_staff_response": True,
             "awaiting_since": created_at,
             "sla_alerted": False,
+            "category": category,
+            "intake": details or {},
+            "reason": reason,
+            "assigned_to": None,
         }))
 
         intro = discord.Embed(
-            title=f"🎫 Ticket #{ticket_num:04d}",
+            title=f"🎫 Ticket #{ticket_num:04d} · {category.title()}",
             description=(
                 f"Welcome {user.mention}! Support will be with you shortly.\n\n"
                 + (f"**Reason:** {reason}\n\n" if reason else "")
@@ -209,7 +219,8 @@ class Tickets(commands.Cog):
         )
         intro.set_footer(text=FOOTER_TEXT)
         ping = user.mention + (f" {support_role.mention}" if support_role else "")
-        await channel.send(content=ping, embed=intro, view=TicketControlView(self))
+        await channel.send(content=ping, embed=intro, view=TicketControlView(self),
+                           allowed_mentions=discord.AllowedMentions(users=[user], roles=[support_role] if support_role else [], everyone=False))
 
         await respond(f"✅ Ticket created: {channel.mention}")
 
@@ -329,9 +340,12 @@ class Tickets(commands.Cog):
             title="🎫 Ticket System",
             description=(
                 "`/ticket create [reason]` — open a new ticket\n"
+                "`/ticket receipts` — review your recent wallet receipts\n"
+                "`/ticket operation <reference>` — open a ticket from a receipt needing review\n"
                 "`/ticket close [reason]` — close the current ticket\n"
                 "`/ticket add @user` — add someone to your ticket\n"
                 "`/ticket remove @user` — remove someone from your ticket\n"
+                "`/ticket assign @member` — assign a support team member (staff)\n"
                 "`/ticket tickets` — view your open tickets\n"
                 "`/ticket search <query>` — search closed ticket transcripts (staff)\n"
                 "`/ticket satisfaction` — view CSAT ratings (staff)\n"
@@ -404,7 +418,79 @@ class Tickets(commands.Cog):
     @app_commands.describe(reason="Optional reason for the ticket")
     @commands.guild_only()
     async def create(self, ctx: commands.Context, *, reason: str = None):
-        await self.create_ticket(ctx, reason)
+        if reason:
+            await self.create_ticket(ctx, reason)
+        else:
+            await ctx.send('Choose the type of support you need.', view=TicketCategoryView(self, ctx.author.id), ephemeral=True)
+
+    @ticket_group.command(name="assign", description="Assign this open ticket to a support team member")
+    @commands.guild_only()
+    async def ticket_assign(self, ctx, member: discord.Member):
+        await self.assign_ticket(ctx, member)
+
+    async def assign_ticket(self, source, member, claim=False):
+        interaction = isinstance(source, discord.Interaction)
+        actor = source.user if interaction else source.author
+        guild = source.guild
+        async def respond(content):
+            if interaction:
+                await source.followup.send(content, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await source.send(content, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        if interaction:
+            await source.response.defer(ephemeral=True)
+        else:
+            await source.defer(ephemeral=True)
+        if not guild:
+            await respond('Use this inside an open ticket.')
+            return
+        cfg = await self._get_config(guild.id)
+        support_id = (cfg or {}).get('support_role_id')
+        # Refresh both staff memberships at the time of assignment.
+        actor = await guild.fetch_member(actor.id)
+        member = await guild.fetch_member(member.id)
+        if member.bot or not self._is_staff(actor, support_id) or not self._is_staff(member, support_id):
+            await respond('Only support staff can assign tickets to another support team member.')
+            return
+        query = {'guild_id': str(guild.id), 'channel_id': str(source.channel.id), 'status': 'open'}
+        if claim:
+            query['assigned_to'] = None
+        result = await asyncio.to_thread(self.tickets_col.update_one, query, {'$set': {
+            'assigned_to': str(member.id), 'assigned_by': str(actor.id), 'assigned_at': datetime.now(timezone.utc).isoformat()}})
+        if not result.matched_count:
+            await respond('This ticket is closed, missing or already assigned. Staff can use /ticket assign to reassign it.')
+            return
+        await source.channel.send(f'Ticket assigned to {member.mention}.', allowed_mentions=discord.AllowedMentions.none())
+        await respond(f'Assigned to {member.display_name}.')
+
+    @ticket_group.command(name="receipts", description="View your recent deposit and withdrawal receipts")
+    async def ticket_receipts(self, ctx):
+        from tools.operation_receipts import ReceiptButton, operation_details
+        await ctx.defer(ephemeral=True)
+        rows = await asyncio.to_thread(lambda: list(self.bot.db["wallet_operation_receipts"].find(
+            {"user_id": str(ctx.author.id)}).sort("created", -1).limit(5)))
+        if not rows:
+            await ctx.send("No wallet receipts have been recorded for your account yet.", ephemeral=True)
+            return
+        embed = discord.Embed(title="Recent wallet receipts", color=EMBED_COLOR)
+        view = View(timeout=300)
+        for index, row in enumerate(rows, start=1):
+            embed.add_field(name=f"Receipt {index}", value=operation_details(row), inline=False)
+            button = ReceiptButton(row["_id"])
+            button.item.label = f"View receipt {index}"
+            view.add_item(button)
+        await ctx.send(embed=embed, view=view, ephemeral=True)
+
+    @ticket_group.command(name="operation", description="Open a support ticket from a wallet receipt")
+    @commands.guild_only()
+    async def ticket_operation(self, ctx, reference: str):
+        from tools.operation_receipts import find_operation, operation_details, review_required
+        await ctx.defer(ephemeral=True)
+        row = await find_operation(self.bot, reference.strip(), ctx.author.id)
+        if not row or not review_required(row):
+            await ctx.send("No receipt needing review was found for your account.", ephemeral=True)
+            return
+        await self.create_ticket(ctx, operation_details(row))
 
     @ticket_group.command(name="close", description="Close the current ticket")
     @app_commands.describe(reason="Optional close reason")

@@ -1,9 +1,11 @@
 import discord
 from discord.ext import commands
 from discord.ui import Button, View
-from typing import Dict, Any
 import asyncio
-from tools.embeds import *
+from tools.embeds import FOOTER_TEXT
+from tools.help_ui import ModernHelpMenu, search_embed
+from tools.help_branding import COLOR, emoji, help_files, prepare_emojis
+from tools.community_feature_commands import COMMUNITY_FEATURE_COMMANDS
 
 async def load_prefix(bot):
     try:
@@ -28,17 +30,25 @@ COMMAND_SECTIONS = {
         "emoji": "💎",
         "color": discord.Color.from_rgb(88, 101, 242),
         "commands": {
-            "balance": {"desc": "Check your token balances", "example": "balance"},
-            "balance_history": {"desc": "View your transaction history", "example": "balance_history"},
-            "portfolio": {"desc": "Visual asset distribution chart", "example": "portfolio"},
-            "deposit": {"desc": "Get your deposit address", "example": "deposit"},
-            "withdraw": {"desc": "Withdraw tokens to external wallet", "example": "withdraw"},
-            "swap <from> <to> <amount>": {"desc": "Swap one WAX token for another via Alcor", "example": "swap WAX TLM 10"},
-            "swap_quote <from> <to> <amount>": {"desc": "Preview a swap without executing it", "example": "swap_quote WAX TLM 10"},
+            "help": {"desc": "Open the command guide. Choose Start here to set up your wallet and get deposit details", "example": "help"},
+            "register <wax_account>": {"desc": "Link an existing external WAX account to your Discord profile", "example": "register myaccount.wam"},
+            "balance": {"desc": "Search balances, show only NOVO, filter by network, sort by amount or value, hide zero balances and mask amounts for screenshots", "example": "balance"},
+            "balance_history [page] [token] [kind] [since] [until]": {"desc": "Filter your movements by token, type and UTC dates (YYYY-MM-DD). View details or choose Download CSV to export the filtered history privately", "example": "balance_history token:WAX kind:deposit since:2026-11-01 until:2026-11-05"},
+            "portfolio": {"desc": "Visual asset distribution: smaller holdings are grouped as Others; assets without quotes are listed separately", "example": "portfolio"},
+            "deposit": {"desc": "Get your deposit address and memo when required. Confirmed deposits have a status receipt", "example": "deposit"},
+            "withdraw": {"desc": "Withdraw tokens to an external wallet and track the operation from its receipt", "example": "withdraw"},
+            "swap <from> <to> <amount> [route]": {"desc": "Swap WAX tokens via Alcor. Choose best (up to three pools) or direct. The persistent receipt compares the quote to the irreversible result", "example": "swap from_token:WAX to_token:NOVO amount:10 route:best"},
+            "swap_quote <from> <to> <amount> [route]": {"desc": "Preview the pools and expected amount for a direct or multi-pool WAX swap", "example": "swap_quote from_token:WAX to_token:NOVO amount:10 route:direct"},
+            "balancebot [reconciliation]": {"desc": "View the bot's holdings. The bot administrator or owner can privately export the latest treasury reconciliation or run a new snapshot", "example": "balancebot reconciliation:latest"},
             "tip @user <amount> <token> [user2..5]": {"desc": "Send tokens to a user, role, or group — add user2-5 to split between exactly those people", "example": "tip @User 10 DTEM"},
+            "pay send <user> <amount> <token> <concept>": {"desc": "Send a formal payment with a receipt", "example": "pay send user:@User amount:25 token:NOVO concept:Artwork"},
+            "pay request <payer> <amount> <token> <concept> [expires_in]": {"desc": "Ask someone to review, confirm or decline a payment before it expires. The deadline is in minutes", "example": "pay request payer:@User amount:25 token:NOVO concept:Artwork expires_in:1440"},
+            "pay requests [request_id]": {"desc": "Privately view your sent and received payment requests and their status", "example": "pay requests"},
+            "gift @user <amount> <token> [message]": {"desc": "Send a token gift with an illustrated card and a personal message. Gift DMs follow your tipdm preference.", "example": "gift @User 10 DTEM Happy birthday!"},
+            "tipdm [on|off|status]": {"desc": "Control private notifications for incoming tips: off disables DMs, on enables them, and status (or no option) shows your setting. Applies across all servers, including anonymous tips. Channel mentions stay enabled.", "example": "tipdm off"},
             "tiprain": {"desc": "Start a token rain event in channel", "example": "tiprain"},
             "airdrop <amount> <token> <duration>": {"desc": "Drop tokens split between everyone who clicks Join in time", "example": "airdrop 100 DTEM 5m"},
-            "triviadrop <amount> <token> [duration] [topic]": {"desc": "Multiple-choice trivia (Open Trivia DB) — correct answers split the pool", "example": "triviadrop 100 DTEM 45s Geography"},
+            "triviadrop <amount> <token> [duration] [topic] [difficulty] [rounds] [budget_id]": {"desc": "Run 1–10 trivia rounds with a confirmed amount from your wallet or an authorized NOVO event budget", "example": "triviadrop amount:100 token:NOVO rounds:5"},
             "faucet": {"desc": "Claim free random tokens (1h cooldown)", "example": "faucet"},
             "vote": {"desc": "Vote on Top.gg for token rewards", "example": "vote"},
         }
@@ -49,13 +59,15 @@ COMMAND_SECTIONS = {
             "emoji": "⛏️",
             "color": discord.Color.from_rgb(255, 184, 77),
             "commands": {
-                "mine": {"desc": "Mine a block and earn tokens", "example": "mine"},
+                "mine": {"desc": "Start your pixel-art PC, mine a block and earn tokens", "example": "mine"},
+                "mine_upgrades": {"desc": "Compare GPU, CPU, RAM and cooling levels and their next upgrade prices in NOVO", "example": "mine_upgrades"},
+                "mine_upgrade <upgrade_type>": {"desc": "Choose GPU, CPU, RAM or Cooling to preview and confirm a hardware upgrade paid in NOVO", "example": "mine_upgrade CPU"},
                 "mine_boost <hours>": {"desc": "Activate a temporary mining boost", "example": "mine_boost 2"},
                 "mine_stats": {"desc": "View your mining statistics", "example": "mine_stats"},
                 "mine_streak": {"desc": "View your mining streak", "example": "mine_streak"},
                 "mine_leaderboard": {"desc": "View top miners", "example": "mine_leaderboard"},
                 "mine_compare @user": {"desc": "Compare stats with another miner", "example": "mine_compare @User"},
-                "minedash": {"desc": "Open mining dashboard", "example": "minedash"},
+                "minedash": {"desc": "Open the mining workshop to craft decor, inspect rare trophies, or download a postcard", "example": "minedash"},
             }
         },
     "leveling": {
@@ -97,12 +109,35 @@ COMMAND_SECTIONS = {
             "report @user": {"desc": "Report a user to moderators", "example": "report @User spam"},
             "reports": {"desc": "View recent reports (mod)", "example": "reports"},
             "announce": {"desc": "Send a styled announcement", "example": "announce"},
+            "announceadapt <announcement> [link]": {"desc": "Create English-ready announcement variants for every platform (admin)", "example": "announceadapt DCORE maintenance starts in one hour https://status.example.com"},
             "socialconfig": {"desc": "Configure social features (admin)", "example": "socialconfig"},
-            "giveaway <token> <amount> [winners] [minutes]": {"desc": "Token giveaway with auto draw (admin)", "example": "giveaway DTEM 100 1 10"},
+            "giveaway <token> <amount> [winners] [duration] [required_role] [min_days] [holder_collection] [min_nfts]": {"desc": "Create a persistent giveaway with optional role, membership-age and verified WAX NFT requirements. Rules are shown before publishing and checked again before prizes. Duration is in minutes (admin)", "example": "giveaway token:NOVO amount:100 winners:2 duration:60 required_role:@Members min_days:7 holder_collection:novopangeaio min_nfts:1"},
             "hug @user": {"desc": "Give someone a warm hug with a GIF", "example": "hug @User"},
             "pet @user": {"desc": "Pet someone gently with a GIF", "example": "pet @User"},
             "kiss @user": {"desc": "Send a kiss with a GIF", "example": "kiss @User"},
+            "glossary <term>": {"desc": "Explain crypto terms in English and Spanish", "example": "glossary slippage"},
+            "academy": {"desc": "Open Crypto Academy: six modules, quizzes and saved learning progress", "example": "academy"},
+            "academy lesson / quiz [module]": {"desc": "Read an unlocked lesson or take its quiz to advance", "example": "academy lesson 1"},
+            "academy progress / leaderboard": {"desc": "View Academy XP, completed modules and the top learners", "example": "academy progress"},
+            "academy certificate / claim": {"desc": "Graduate after six modules and six scenarios; claim a WAX certificate NFT when stocked", "example": "academy certificate"},
+            "academy verify <certificate_id>": {"desc": "Check a DCORE course completion record", "example": "academy verify DCORE-<certificate-id>"},
+            "academy stock <asset_id>": {"desc": "Bot owner: donate a deposited certificate NFT to graduation stock", "example": "academy stock 1099511627776"},
+            "academy sources": {"desc": "Open the official references behind the learning content", "example": "academy sources"},
+            "scamtest [start|progress]": {"desc": "Practice phishing detection in six fictional scenarios with feedback", "example": "scamtest start support"},
+            "remindme [time] [message] [days] [timezone]": {"desc": "Set a one-time reminder or a weekly schedule in your time zone. Pause, skip or edit a weekly reminder from its DM", "example": "remindme time:18:30 message:Check the agenda days:Mon,Wed,Fri timezone:America/Bogota"},
             "twitch": {"desc": "Link your Twitch account to sync wallet", "example": "twitch"},
+            "cinema start": {"desc": "Start a YouTube watch party and open the synchronized web room", "example": "cinema start"},
+            "cinema add <url>": {"desc": "Add a YouTube video to the shared watch queue", "example": "cinema add https://youtu.be/M7lc1UVf-VE"},
+            "cinema queue / vote <number>": {"desc": "See the queue and vote for what plays next", "example": "cinema vote 2"},
+            "cinema next / pause / resume / stop": {"desc": "Host controls for the watch party", "example": "cinema pause"},
+            "radio start / add <url> / queue": {"desc": "Play a collaborative YouTube playlist in your voice channel", "example": "radio start"},
+            "radio join / leave": {"desc": "Join or leave the DJ lineup; turns rotate every hour", "example": "radio join"},
+            "radio choose <number>": {"desc": "Current DJ: choose the next queued track", "example": "radio choose 2"},
+            "radio next / pause / resume / stop": {"desc": "Host and current DJ playback controls", "example": "radio next"},
+            "social link <platform> <identity>": {"desc": "Verify a Farcaster FID or Kick user ID and share your DCORE wallet", "example": "social link farcaster 12345"},
+            "social overlay [create|revoke]": {"desc": "Get or revoke a private OBS browser source for Twitch tip alerts", "example": "social overlay create"},
+            "social live @streamer #channel": {"desc": "Announce a linked Twitch streamer going live (server admin)", "example": "social live @Streamer #streams"},
+            "social live_off @streamer": {"desc": "Disable this streamer’s live alerts (server admin)", "example": "social live_off @Streamer"},
         }
     },
     "ai": {
@@ -117,7 +152,6 @@ COMMAND_SECTIONS = {
             "chat <message>": {"desc": "Talk to DTempestV0 (Arcee AI)", "example": "chat Hello"},
             "imagine <prompt>": {"desc": "Generate an image with AI", "example": "imagine a cyberpunk city"},
             "imagine_models": {"desc": "View available AI image models", "example": "imagine_models"},
-            "search <query>": {"desc": "Search the web with AI summary", "example": "search bitcoin"},
             "caption <image>": {"desc": "Have the AI describe an uploaded image", "example": "caption [attach image]"},
             "meme [topic]": {"desc": "Generate a random crypto meme with AI", "example": "meme Bitcoin"},
         }
@@ -128,31 +162,73 @@ COMMAND_SECTIONS = {
         "emoji": "🪙",
         "color": discord.Color.from_rgb(34, 197, 94),
         "commands": {
-            "supported": {"desc": "List all supported tokens", "example": "supported"},
+            "supported [token] [network]": {"desc": "Browse supported tokens or view a network-specific card with the contract, deposit memo and available operations", "example": "supported token:NOVO network:wax"},
+            "price [token] [period]": {"desc": "Real historical chart with 1h/24h/7d controls, source and timestamps. Create USD crossing alerts or manage/cancel them with My alerts; checks are periodic and DMs must be open", "example": "price NOVO 7d"},
             "sales": {"desc": "Check latest DTEM sales on Alcor", "example": "sales"},
             "gas": {"desc": "Check gas prices on multiple chains", "example": "gas"},
             "exchange <amount> <from> <to>": {"desc": "Convert between tokens and/or real currencies (USD, EUR, local currencies...)", "example": "exchange 100 WAX USD"},
+            "lp_role set <pool_id> <role> [min_usd] [in_range_only]": {"desc": "Configure a role for open WAX Alcor liquidity positions owned by a verified passport account. The USD minimum excludes pending fees (Manage Server and Manage Roles)", "example": "lp_role set pool_id:<your Alcor WAX pool ID> role:@LiquidityProvider min_usd:25 in_range_only:False"},
+            "lp_role list": {"desc": "View this server's Alcor WAX pool roles, capital minimums and range requirements", "example": "lp_role list"},
+            "lp_role check": {"desc": "Refresh your roles now using your verified WAX account. DCORE also checks liquidity hourly, removes roles when pool requirements are no longer met, and keeps them if Alcor verification is unavailable", "example": "lp_role check"},
+            "lp_role status [role]": {"desc": "Privately see when your own eligibility was last checked, the wallet used and the reason for the result", "example": "lp_role status"},
+            "lp_role remove <pool_id>": {"desc": "Stop managing a pool's role. Existing member roles are kept for manual management (admin)", "example": "lp_role remove <pool ID>"},
         }
     },
     "nft": {
         "name": "NFTs",
-        "description": "Deposit, view and withdraw WAX NFTs — any collection welcome",
+        "description": "Manage WAX NFTs, browse stores, trade, give gifts and run raffles",
         "emoji": "🎨",
         "color": discord.Color.from_rgb(255, 20, 147),
         "commands": {
-            "nft deposit": {"desc": "Get your WAX NFT deposit memo (any collection)", "example": "nft deposit"},
-            "nft balance": {"desc": "View your NFT collection", "example": "nft balance"},
+            "nft deposit": {"desc": "Get your permanent WAX NFT memo. Reuse it for each transfer to the vault.", "example": "nft deposit"},
+            "nft balance": {"desc": "Group NFTs by template. Mark copies Keep to exclude them from batch sales, gifts and bundles. Select up to 20 unprotected copies", "example": "nft balance"},
             "nft withdraw <asset_id> <address>": {"desc": "Send an NFT to an external WAX wallet", "example": "nft withdraw 1099511627776 wax.address"},
-            "nft airdrop <asset_id> <duration>": {"desc": "Raffle off one of your NFTs to whoever joins", "example": "nft airdrop 1099511627776 5m"},
+            "nft airdrop <asset_id> <duration> [public_profile]": {"desc": "Raffle off one NFT. Enable public_profile to display it on your creator page", "example": "nft airdrop 1099511627776 5m"},
+            "nft raffle <assets> <winners> <minutes> [role] [public_profile]": {"desc": "Preview and run a multi-prize raffle. Enter comma-separated NFT IDs with an optional entry role and creator page visibility", "example": "nft raffle assets:1099511627776,1099511627777 winners:2 minutes:15 role:@Members"},
+            "nft gift <asset_id> <recipient>": {"desc": "Give one available NFT from your inventory to another server member", "example": "nft gift 1099511627776 @User"},
             "nft sell <asset_id> <price> <token>": {"desc": "List one of your NFTs for sale on the marketplace", "example": "nft sell 1099511627776 50 DTEM"},
             "nft unlist <asset_id>": {"desc": "Cancel your marketplace listing", "example": "nft unlist 1099511627776"},
-            "nft market [collection]": {"desc": "Browse NFTs currently for sale", "example": "nft market"},
+            "nft market [collection] [token] [min_price] [max_price]": {"desc": "Browse active listings and filter by collection, payment token or price range", "example": "nft market collection:kushkingnfts token:DTEM min_price:10 max_price:100"},
             "nft buy <asset_id>": {"desc": "Buy an NFT listed on the marketplace", "example": "nft buy 1099511627776"},
-            "nft claim <asset_id>": {"desc": "Claim an unassigned NFT deposit", "example": "nft claim 1099511627776"},
+            "floor <collection> [token]": {"desc": "See the lowest single-NFT listing, nearby listings and the cost of the first five in one payment token", "example": "floor collection:novopangeaio token:WAX"},
+            "nft store profile [public]": {"desc": "Get your public creator link. Set public to True to publish or False to hide your page", "example": "nft store profile public:True"},
+            "nft store browse [creator]": {"desc": "Open the server's store or a creator's catalog and select a listing to preview or buy", "example": "nft store browse creator:@Creator"},
+            "nft store setup <name> <channel> [banner] [featured]": {"desc": "Configure the server store and post its entry button. Featured collections are comma-separated (admin)", "example": "nft store setup name:NovoPangea Collectibles channel:#nft-store featured:kushkingnfts"},
+            "nft store publish <collection> <assets> <price> <token>": {"desc": "List multiple NFTs from one collection at the same price per NFT. Separate asset IDs with commas", "example": "nft store publish kushkingnfts 1099511627776,1099511627777 50 DTEM"},
+            "nft store price <asset_id> <price> <token>": {"desc": "Change the price or payment token of one of your active listings", "example": "nft store price 1099511627776 40 DTEM"},
+            "nft offer make <asset_id> <price> <token>": {"desc": "Make a 24-hour offer on another user's active listing", "example": "nft offer make 1099511627776 35 DTEM"},
+            "nft offer list": {"desc": "View your active incoming and outgoing offers and their IDs", "example": "nft offer list"},
+            "nft offer accept <offer_id>": {"desc": "Accept an incoming offer and sell at the offered price", "example": "nft offer accept <id from nft offer list>"},
+            "nft offer reject <offer_id>": {"desc": "Decline an incoming offer or cancel your own offer", "example": "nft offer reject <id from nft offer list>"},
+            "nft bundle create <name> <assets> <price> <token>": {"desc": "List 2–20 comma-separated NFT IDs together for one total price", "example": "nft bundle create name:Starter Pack assets:1099511627776,1099511627777 price:100 token:DTEM"},
+            "nft bundle browse": {"desc": "See recent bundles, their total prices and purchase IDs", "example": "nft bundle browse"},
+            "nft bundle buy <bundle_id>": {"desc": "Buy all NFTs in one bundle after reviewing its total price", "example": "nft bundle buy <id from nft bundle browse>"},
+            "nft bundle cancel <bundle_id>": {"desc": "Close one of your bundles and release its NFTs back to your inventory", "example": "nft bundle cancel <your bundle ID>"},
+            "nft follow <collection> [delivery]": {"desc": "Get listing alerts immediately or in the daily 00:00 UTC summary. Use the same command to change delivery", "example": "nft follow collection:novopangeaio delivery:daily"},
+            "nft unfollow <collection>": {"desc": "Turn off DMs about listings for a collection", "example": "nft unfollow kushkingnfts"},
+            "nft history": {"desc": "View recorded deposits, sales, gifts, raffle prizes and pending NFT withdrawals", "example": "nft history"},
+            "nft launch create <name> <starts> <price> <requirements> <url> [templates] [advance_minutes] [required_role]": {"desc": "Publish a launch countdown with its announced price, project link and optional novopangeaio template IDs. Use an ISO date with timezone (admin)", "example": "nft launch create name:Winter Launch starts:2026-12-01T18:00:00-05:00 price:100 NOVO requirements:WAX account url:https://wax.atomichub.io/explorer/collection/wax-mainnet/novopangeaio"},
+            "nft launch list": {"desc": "See upcoming launches in this server and their IDs", "example": "nft launch list"},
+            "nft launch show <launch_id>": {"desc": "Open the countdown card and toggle a private reminder before the start", "example": "nft launch show <id from nft launch list>"},
+            "nft launch cancel <launch_id>": {"desc": "Cancel a launch and its pending reminders (admin)", "example": "nft launch cancel <launch ID>"},
+            "nft launch checkin <launch_id>": {"desc": "Record a check-in in your passport during the first 24 hours of a launch", "example": "nft launch checkin <launch ID>"},
+            "nft passport show [member]": {"desc": "See your collection, event check-ins and achievements, or the sections another member chooses to share", "example": "nft passport show"},
+            "nft passport link <account>": {"desc": "Start WAX ownership verification using an NFT transfer with a unique memo. The NFT becomes part of your DCORE inventory after confirmation", "example": "nft passport link myaccount.wam"},
+            "nft passport confirm": {"desc": "Verify the NFT transfer, claim the deposited NFT and link the source WAX account (requires MongoDB transactions)", "example": "nft passport confirm"},
+            "nft passport unlink": {"desc": "Remove your external WAX account from the passport and make it private", "example": "nft passport unlink"},
+            "nft passport privacy <public> [collection] [events] [achievements] [account]": {"desc": "Choose whether your passport is public and which sections others may see. Unselected sections remain private", "example": "nft passport privacy public:True collection:True achievements:True"},
+            "nft album define <set_id> <name> <templates>": {"desc": "Define an official album using 1–20 novopangeaio template IDs separated by commas (project owner)", "example": "nft album define set_id:starter name:Starter Album templates:<template ID>,<template ID>"},
+            "nft album sets": {"desc": "List the albums defined by the NovoPangea project", "example": "nft album sets"},
+            "nft album show [set_id]": {"desc": "See the templates you hold and the missing pieces. Includes DCORE inventory and your verified external WAX account", "example": "nft album show starter"},
+            "nft album follow <set_id>": {"desc": "Get DMs when active AtomicMarket listings appear for templates missing from your album", "example": "nft album follow starter"},
+            "nft album unfollow <set_id>": {"desc": "Turn off missing-piece alerts for an album", "example": "nft album unfollow starter"},
+            "nft claim <asset_id>": {"desc": "Recheck a deposit by asset ID. The transfer memo must match your account.", "example": "nft claim 1099511627776"},
             "nft info <asset_id>": {"desc": "Look up an NFT", "example": "nft info 1099511627776"},
-            "nft pending": {"desc": "See unclaimed NFT deposits", "example": "nft pending"},
+            "nft pending": {"desc": "Check your own pending NFT deposits", "example": "nft pending"},
             "nft collections": {"desc": "See which collections are blocked, if any", "example": "nft collections"},
-            "nft role set <collection> <role>": {"desc": "Auto-give a role to owners of a collection (server admin)", "example": "nft role set kushkingnfts @KushHolder"},
+            "nft role set <collection_name> <role> [min_count] [template_id] [source]": {"desc": "Configure a holder role by collection, optional template and minimum count. Source is both, wallet or vault. External WAX accounts must be verified through passport (Manage Server and Manage Roles)", "example": "nft role set collection_name:novopangeaio role:@NovoHolder min_count:1 source:both"},
+            "nft role check": {"desc": "Refresh your NFT holder and liquidity role eligibility now. DCORE also rechecks automatically every hour and removes roles when requirements are no longer met", "example": "nft role check"},
+            "nft role status [role]": {"desc": "Privately inspect the latest holder verification and see which requirements you still need to meet", "example": "nft role status"},
             "nft role remove <collection>": {"desc": "Stop auto-granting a role for a collection (server admin)", "example": "nft role remove kushkingnfts"},
             "nft role list": {"desc": "View this server's NFT auto-role config", "example": "nft role list"},
         }
@@ -163,19 +239,22 @@ COMMAND_SECTIONS = {
         "emoji": "🤝",
         "color": discord.Color.from_rgb(46, 204, 113),
         "commands": {
-            "vouch @user [reason]": {"desc": "Vouch for someone you trust", "example": "vouch @User Fast, reliable trader"},
-            "unvouch @user": {"desc": "Remove a vouch you previously gave", "example": "unvouch @User"},
-            "reputation [@user]": {"desc": "View someone's vouch reputation", "example": "reputation @User"},
+            "vouch <user> [reason] [transaction] [feedback]": {"desc": "Vouch for someone or attach a verified review to a completed payment or NFT sale you took part in", "example": "vouch user:@User transaction:<receipt>"},
+            "unvouch <user> [transaction]": {"desc": "Remove your normal vouch or your own verified review for a transaction", "example": "unvouch user:@User"},
+            "reputation [user]": {"desc": "View a member's reputation and verified reviews. Payment amounts stay private", "example": "reputation user:@User"},
             "report_scam <user> <reason>": {"desc": "Report a scammer — reviewed by an admin before appearing on the public site", "example": "report_scam @User Took payment, never delivered the NFT"},
         }
     },
     "tickets": {
         "name": "Tickets & Support",
-        "description": "Create and manage support tickets",
+        "description": "Find wallet receipts and get help with an operation",
         "emoji": "🎫",
         "color": discord.Color.from_rgb(59, 130, 246),
         "commands": {
-            "ticket create": {"desc": "Create a new support ticket", "example": "ticket create"},
+            "ticket create": {"desc": "Choose deposit, withdrawal, NFT or general support and complete the matching form", "example": "ticket create"},
+            "ticket assign @member": {"desc": "Assign or reassign the current open ticket to a support team member. Staff can also use Take ticket", "example": "ticket assign @Support"},
+            "ticket receipts": {"desc": "Open your five most recent wallet receipts and check their status", "example": "ticket receipts"},
+            "ticket operation <reference>": {"desc": "Open a ticket with the details of a wallet receipt that needs review", "example": "ticket operation <reference from ticket receipts>"},
             "ticket close": {"desc": "Close your open ticket", "example": "ticket close"},
             "ticket add @user": {"desc": "Add user to ticket channel", "example": "ticket add @User"},
             "ticket remove @user": {"desc": "Remove user from ticket", "example": "ticket remove @User"},
@@ -189,10 +268,58 @@ COMMAND_SECTIONS = {
     },
     "community": {
         "name": "Community",
-        "description": "Welcome messages, birthdays and self-assignable roles for this server",
+        "description": "Server onboarding, feedback, events, roles and rewards",
         "emoji": "🎂",
         "color": discord.Color.from_rgb(255, 173, 51),
         "commands": {
+            **COMMUNITY_FEATURE_COMMANDS,
+            "agenda [event_type] [remind_before]": {"desc": "Browse upcoming server events, open their cards, and set private reminders", "example": "agenda event_type:sessions remind_before:15"},
+            "challenge list": {"desc": "See open trivia and NFT album challenges", "example": "challenge list"},
+            "challenge create <title> <kind> <reward> <slots>": {"desc": "Fund a trivia or album challenge from your wallet or an authorized NOVO event budget", "example": "challenge create title:Trivia week kind:trivia reward:5 slots:10"},
+            "challenge progress <challenge_id>": {"desc": "Check your progress and available reward", "example": "challenge progress challenge_id:<id>"},
+            "challenge claim <challenge_id>": {"desc": "Claim your funded reward after completing a challenge", "example": "challenge claim challenge_id:<id>"},
+            "challenge close <challenge_id>": {"desc": "Close the challenge and release unused rewards", "example": "challenge close challenge_id:<id>"},
+            "session list": {"desc": "Find upcoming sessions you can access", "example": "session list"},
+            "session create <title> <starts> <capacity>": {"desc": "Publish an event with limited places and a waitlist", "example": "session create title:Game night starts:2026-12-04T19:00:00-05:00 capacity:12"},
+            "session join <reference>": {"desc": "Join a session or get a place on its waitlist", "example": "session join reference:<id>"},
+            "session leave <reference>": {"desc": "Give up a booked or waiting place", "example": "session leave reference:<id>"},
+            "session status <reference>": {"desc": "Check your place, waitlist or invitation", "example": "session status reference:<id>"},
+            "session end <reference>": {"desc": "Close a session early", "example": "session end reference:<id>"},
+            "session cancel <reference>": {"desc": "Cancel a session you manage", "example": "session cancel reference:<id>"},
+            "poll list": {"desc": "List current polls in channels you can access", "example": "poll list"},
+            "poll create <question> <options>": {"desc": "Post a scheduled poll with an optional voting role. Separate options with a vertical bar", "example": "poll create question:Next event? options:Trivia | Tournament"},
+            "poll vote <reference> <option>": {"desc": "Set or change your private vote", "example": "poll vote reference:<id> option:1"},
+            "poll results <reference>": {"desc": "Show the results after a poll closes", "example": "poll results reference:<id>"},
+            "poll close <reference>": {"desc": "End voting and reveal the results", "example": "poll close reference:<id>"},
+            "poll cancel <reference>": {"desc": "Cancel a poll without publishing results", "example": "poll cancel reference:<id>"},
+            "achievements view [member]": {"desc": "View your progress or another member's featured badges", "example": "achievements view"},
+            "achievements feature <badge> [enabled]": {"desc": "Choose whether an earned badge appears on your profile", "example": "achievements feature badge:first_block enabled:true"},
+            "achievements refresh [album_id]": {"desc": "Refresh your achievements and optionally verify a completed album", "example": "achievements refresh album_id:<set-id>"},
+            "budget list [budget_id]": {"desc": "See available, committed and paid NOVO for your server's event budgets", "example": "budget list"},
+            "budget create <name> <amount> [organizer_role]": {"desc": "Fund a NOVO budget and choose an organizer role", "example": "budget create name:Trivia season amount:100 organizer_role:@Events"},
+            "budget add <budget_id> <amount>": {"desc": "Add more NOVO to a budget you funded", "example": "budget add budget_id:<id> amount:25"},
+            "budget close <budget_id>": {"desc": "Close a fully settled budget and return unused NOVO to its original funder", "example": "budget close budget_id:<id>"},
+            "protect": {"desc": "Show anti-scam protections status", "example": "protect"},
+            "protect toggle <name> <on>": {"desc": "Enable/disable a protection (admin)", "example": "protect toggle phishing true"},
+            "protect all <on>": {"desc": "Enable/disable all protections (admin)", "example": "protect all true"},
+            "protect_stats": {"desc": "Threats blocked in the last 30 days", "example": "protect_stats"},
+            "shop browse": {"desc": "Browse the reward catalog, check eligibility and use Notify me on sold-out rewards", "example": "shop browse"},
+            "shop configure <product_id>": {"desc": "Set per-member limits, opening/closing dates with timezone, image URL and low-stock DM threshold. Omitted options keep their current values; 0 disables a limit/alert and clear removes dates/image (admin)", "example": "shop configure product_id:<id> max_per_member:1 low_stock:3"},
+            "shop redeem <product_id>": {"desc": "Review and buy a community reward with tokens from your DCORE wallet", "example": "shop redeem <id from shop browse>"},
+            "shop orders": {"desc": "Check the delivery status of your redemptions or rewards you've sold", "example": "shop orders"},
+            "shop add <name> <kind> <price> <token> [stock] [role] [asset_id] [required_role] [rules]": {"desc": "Publish a role, event or NFT reward. Event access uses a role. NFT rewards require an owned asset ID and stock of 1 (admin)", "example": "shop add name:Tournament Pass kind:event price:25 token:DTEM stock:10 role:@Tournament"},
+            "shop remove <product_id>": {"desc": "Close a reward listing and return any unsold NFT to its owner's inventory (admin)", "example": "shop remove <id from shop browse>"},
+            "shop restock <product_id> [quantity] [asset_id]": {"desc": "Restock your reward and notify subscribers. For NFT rewards, reserve one matching asset (admin)", "example": "shop restock product_id:<id from shop browse> quantity:5"},
+            "earns": {"desc": "Browse Discord communities where you can earn tokens", "example": "earns"},
+            "rain_schedule create <channel> <token> <amount_per_event> <winners> <window_minutes> <interval_minutes>": {"desc": "Create recurring activity rewards funded by the shared bot vault (admin, prefix command)", "example": "rain_schedule create #general DTEM 10 3 10 60"},
+            "rain_schedule list": {"desc": "See this server's active, paused and cancelled activity rains (admin)", "example": "rain_schedule list"},
+            "rain_schedule calendar": {"desc": "See upcoming rounds, shared vault balances and funding warnings (admin)", "example": "rain_schedule calendar"},
+            "rain_schedule pause <schedule_id>": {"desc": "Pause future rounds while allowing an open round to finish normally (admin)", "example": "rain_schedule pause rs_abc123"},
+            "rain_schedule resume <schedule_id>": {"desc": "Resume future rounds for a paused schedule (admin)", "example": "rain_schedule resume rs_abc123"},
+            "rain_schedule edit <schedule_id> [amount] [winners] [window_minutes] [interval_minutes]": {"desc": "Change the prize, winner count or timing between rounds (admin, prefix command)", "example": "rain_schedule edit rs_abc123 20 3 10 60"},
+            "rain_schedule cancel <schedule_id>": {"desc": "Stop an activity-rain schedule in this server (admin)", "example": "rain_schedule cancel rs_abc123"},
+            "antiraid wizard <alerts> <quarantine>": {"desc": "Choose a community profile, review the proposed protection and validate permissions before enabling it (admin)", "example": "antiraid wizard #security @Quarantine"},
+            "antiraid simulate [joins] [seconds]": {"desc": "Preview a uniformly spaced arrival pattern against current settings and inspect missing permissions (admin)", "example": "antiraid simulate 15 10"},
             "welcome setup": {"desc": "Configure welcome messages for new members (admin)", "example": "welcome setup #general"},
             "welcome toggle": {"desc": "Enable/disable welcome messages (admin)", "example": "welcome toggle"},
             "welcome test": {"desc": "Preview the current welcome message", "example": "welcome test"},
@@ -206,369 +333,35 @@ COMMAND_SECTIONS = {
             "rolemenu removerole <menu#> <role>": {"desc": "Remove a role option from a menu (admin)", "example": "rolemenu removerole 1 @Gamer"},
             "rolemenu post <menu#>": {"desc": "Post a role menu to a channel (admin)", "example": "rolemenu post 1 #roles"},
             "rolemenu list": {"desc": "List this server's role menus (admin)", "example": "rolemenu list"},
+            "rolemenu rules <menu#>": {"desc": "Allow just one role from the menu and optionally require a role outside it. clear_required removes the prerequisite (admin)", "example": "rolemenu rules menu_number:1 exclusive:True required_role:@Member"},
+            "rolemenu approval <menu_number> <enabled> [question]": {"desc": "Require staff approval and an optional short answer before assigning roles", "example": "rolemenu approval menu_number:1 enabled:true question:Why would you like to join?"},
+            "rolemenu review [application_id]": {"desc": "Privately approve or reject role applications from this server", "example": "rolemenu review"},
+            "rolemenu applications [application_id]": {"desc": "Check the status of your own role applications", "example": "rolemenu applications"},
             "rolemenu delete <menu#>": {"desc": "Delete a role menu (admin)", "example": "rolemenu delete 1"},
         }
     },
-    "dev": {
-        "name": "Developer Tools",
-        "description": "GitHub, registries, networking and utility commands",
-        "emoji": "🛠️",
-        "color": discord.Color.from_rgb(0, 150, 199),
-        "commands": {
-            "github user <username>": {"desc": "View a GitHub user profile", "example": "github user Kilo-Org"},
-            "github repo <owner/name>": {"desc": "View GitHub repository info", "example": "github repo Kilo-Org/kilocode"},
-            "github trending [language]": {"desc": "Trending GitHub repositories this week", "example": "github trending python"},
-            "registry npm <package>": {"desc": "Search an npm package", "example": "registry npm express"},
-            "registry pypi <package>": {"desc": "Search a Python package on PyPI", "example": "registry pypi requests"},
-            "registry docker <image>": {"desc": "Search Docker Hub images", "example": "registry docker nginx"},
-            "net http [method] <url>": {"desc": "Make an HTTP request", "example": "net http GET https://example.com"},
-            "net headers <url>": {"desc": "Inspect HTTP response headers", "example": "net headers https://example.com"},
-            "net dns <domain>": {"desc": "DNS lookup (A, AAAA, MX, NS, TXT, CNAME)", "example": "net dns example.com"},
-            "net whois <domain>": {"desc": "WHOIS / ownership info for a domain", "example": "net whois example.com"},
-            "net ssl <domain>": {"desc": "Inspect the SSL/TLS certificate", "example": "net ssl example.com"},
-            "net domain <domain>": {"desc": "General domain info (WHOIS + DNS + IP)", "example": "net domain example.com"},
-            "net ip [ip]": {"desc": "Public IP / location info", "example": "net ip 8.8.8.8"},
-            "net statuscode <code>": {"desc": "Explain an HTTP status code", "example": "net statuscode 404"},
-            "site <domain>": {"desc": "Website info (online, response, HTTPS, SSL)", "example": "site github.com"},
-            "monitor add <url>": {"desc": "Start monitoring a website", "example": "monitor add https://example.com"},
-            "monitor remove <url>": {"desc": "Stop monitoring a website", "example": "monitor remove example.com"},
-            "monitor list": {"desc": "List monitored websites", "example": "monitor list"},
-            "monitor stats <url>": {"desc": "Uptime stats for a monitored site", "example": "monitor stats example.com"},
-            "monitor status": {"desc": "Current status of all monitored sites", "example": "monitor status"},
-            "code base64 <encode|decode> <text>": {"desc": "Encode or decode Base64", "example": "code base64 encode hello"},
-            "code hash <algo> <text>": {"desc": "Compute a hash (md5/sha256/etc.)", "example": "code hash sha256 hello"},
-            "code uuid [mode]": {"desc": "Generate a random UUID", "example": "code uuid"},
-            "code timestamp <unix>": {"desc": "Convert Unix timestamp to date / Discord format", "example": "code timestamp 1700000000"},
-            "code cron <schedule>": {"desc": "Explain a cron expression and next runs", "example": "code cron */10 * * * *"},
-            "code json_format <json>": {"desc": "Format / validate a JSON string", "example": "code json_format {\"a\":1}"},
-            "convert url_encode <text>": {"desc": "URL-encode a string", "example": "convert url_encode hello world"},
-            "convert url_decode <text>": {"desc": "URL-decode a string", "example": "convert url_decode hello%20world"},
-            "convert html_escape <text>": {"desc": "Escape a string for HTML", "example": "convert html_escape <b>hi</b>"},
-            "convert jwt_decode <token>": {"desc": "Decode a JWT (not validated)", "example": "convert jwt_decode header.payload"},
-            "convert json_yaml <json>": {"desc": "Convert JSON to YAML", "example": "convert json_yaml {\"a\":1}"},
-            "convert yaml_json <yaml>": {"desc": "Convert YAML to JSON", "example": "convert yaml_json a: 1"},
-            "convert xml_json <xml>": {"desc": "Convert XML to JSON", "example": "convert xml_json <a>x</a>"},
-            "convert csv_json <csv>": {"desc": "Convert CSV to JSON", "example": "convert csv_json a,b\\n1,2"},
-            "convert color_convert <color>": {"desc": "Convert HEX/RGB/HSL color", "example": "convert color_convert #ff5733"},
-            "convert px_rem [px] [rem] [base]": {"desc": "Convert px/rem (base 16)", "example": "convert px_rem 16"},
-            "format minify <text>": {"desc": "Minify JSON or CSS", "example": "format minify {\"a\": 1}"},
-            "format beautify <text>": {"desc": "Format JSON code", "example": "format beautify {\"a\":1}"},
-            "format diff <before> <after>": {"desc": "Differences between two texts", "example": "format diff abc abc"},
-            "format regex_test <pattern> <text>": {"desc": "Test a regex against text", "example": "format regex_test \\d+ abc123"},
-            "format sql_format <sql>": {"desc": "Format an SQL query", "example": "format sql_format select * from t"},
-            "format markdown_preview <text>": {"desc": "Live Markdown preview", "example": "format markdown_preview **bold**"},
-            "format dockerfile_check <text>": {"desc": "Review a Dockerfile for issues", "example": "format dockerfile_check FROM python:3.12"},
-            "format env_check <text>": {"desc": "Validate a .env format (no secrets shown)", "example": "format env_check A=1"},
-            "sys chmod <mode>": {"desc": "Convert & explain Linux permissions", "example": "sys chmod 755"},
-            "sys subnet <cidr>": {"desc": "Calculate subnet info", "example": "sys subnet 192.168.1.0/24"},
-            "sys ports <query>": {"desc": "Look up common ports/services", "example": "sys ports 3306"},
-            "sys mime <ext>": {"desc": "Look up a file MIME type", "example": "sys mime pdf"},
-            "sys useragent <ua>": {"desc": "Analyze a User-Agent string", "example": "sys useragent Mozilla/5.0..."},
-            "weather <city>": {"desc": "Current weather for a city", "example": "weather Madrid"},
-            "search <query>": {"desc": "Search the web with AI summary", "example": "search bitcoin"},
-            "license <name>": {"desc": "Explain a software license", "example": "license MIT"},
-            "protect": {"desc": "Show anti-scam protections status", "example": "protect"},
-            "protect toggle <name> <on>": {"desc": "Enable/disable a protection (admin)", "example": "protect toggle phishing true"},
-            "protect all <on>": {"desc": "Enable/disable all protections (admin)", "example": "protect all true"},
-            "protect_stats": {"desc": "Threats blocked in the last 30 days", "example": "protect_stats"},
-        }
-    }
 }
-
-
-class ModernHelpMenu(View):
-    """Menu de ayuda interactivo: Select de categorias + paginacion por seccion."""
-
-    def __init__(self, ctx, prefix: str, section_usage=None, cmd_usage=None):
-        super().__init__(timeout=120)
-        self.ctx = ctx
-        self.original_user = ctx.author
-        self.prefix = prefix
-        self.section_usage = section_usage or {}
-        self.cmd_usage = cmd_usage or {}
-        self.section_order = sorted(
-            COMMAND_SECTIONS.keys(),
-            key=lambda k: self.section_usage.get(k, 0),
-            reverse=True
-        )
-        self.current_section = None
-        self.page = 0
-        self.per_page = 7
-        self.initial_embed = self._create_home_embed()
-        self._add_select()
-        self._add_pagination()
-        self._update_pagination()
-
-    def _cmd_usage(self, cmd_key: str) -> int:
-        total = self.cmd_usage.get(cmd_key, 0)
-        if not total and " " in cmd_key:
-            total = self.cmd_usage.get(cmd_key.split(" ")[0], 0)
-        return total or 0
-
-    def _fmt(self, n: int) -> str:
-        n = int(n or 0)
-        if n >= 1000000:
-            return f"{n / 1000000:.1f}M"
-        if n >= 1000:
-            return f"{n / 1000:.1f}k"
-        return str(n)
-
-    def _pages_for_section(self, key: str) -> int:
-        cmds = list(COMMAND_SECTIONS[key]['commands'].items())
-        return max(1, (len(cmds) + self.per_page - 1) // self.per_page)
-
-    def _create_home_embed(self) -> discord.Embed:
-        embed = discord.Embed(
-            color=EMBED_COLOR,
-            timestamp=discord.utils.utcnow()
-        )
-        embed.set_author(
-            name="⚡ DTEMPEST COMMAND CENTER ⚡",
-            icon_url=self.ctx.bot.user.avatar.url if self.ctx.bot.user.avatar else None
-        )
-        embed.set_thumbnail(url=THUMBNAIL_URL)
-
-        welcome_text = (
-            f"### 👋 Hello, {self.original_user.mention}!\n"
-            f"```yaml\n"
-            f"Slash Prefix: /\n"
-            f"Categories: {len(COMMAND_SECTIONS)}\n"
-            f"Commands: {sum(len(sec['commands']) for sec in COMMAND_SECTIONS.values())}+\n"
-            f"Status: 🟢 Online\n"
-            f"```\n"
-        )
-        embed.description = welcome_text
-
-        categories_text = ""
-        for key in self.section_order:
-            data = COMMAND_SECTIONS[key]
-            cmd_count = len(data['commands'])
-            usage = self._fmt(self.section_usage.get(key, 0))
-            usage_badge = f" · 🔥{usage}" if self.section_usage.get(key) else ""
-            categories_text += f"{data['emoji']} **{data['name']}** · `{cmd_count} cmds`{usage_badge}\n"
-
-        embed.add_field(
-            name="📂 Available Categories",
-            value=categories_text,
-            inline=True
-        )
-
-        info_text = (
-            "```fix\n"
-            "+ Select menu navigation\n"
-            "+ Paginated commands\n"
-            "+ Sorted by real usage\n"
-            "+ Slash command support\n"
-            "```"
-        )
-        embed.add_field(
-            name="✨ Features",
-            value=info_text,
-            inline=True
-        )
-
-        embed.add_field(
-            name="💡 Quick Tip",
-            value=f"> Use the **dropdown below** to explore each category.\n"
-                  f"> Try `/help_search <query>` anytime!\n"
-                  f"> ⏱️ Menu active for **2 minutes**.",
-            inline=False
-        )
-
-        embed.set_footer(
-            text=f"DTEMPEST • Requested by {self.original_user.name}",
-            icon_url=self.original_user.display_avatar.url
-        )
-        return embed
-
-    def _create_section_embed(self, key: str, page: int = 0) -> discord.Embed:
-        data = COMMAND_SECTIONS[key]
-        embed = discord.Embed(
-            title=f"{data['emoji']} {data['name'].upper()}",
-            color=data['color'],
-            timestamp=discord.utils.utcnow()
-        )
-        embed.set_author(
-            name="DTEMPEST Command Center",
-            icon_url=self.ctx.bot.user.avatar.url if self.ctx.bot.user.avatar else None
-        )
-        embed.set_thumbnail(url=THUMBNAIL_URL)
-
-        cmds = list(data['commands'].items())
-        pages = self._pages_for_section(key)
-        start = page * self.per_page
-        page_cmds = cmds[start:start + self.per_page]
-
-        embed.description = (
-            f"**{data['description']}**\n"
-            f"```diff\n"
-            f"+ {len(cmds)} commands | Page {page + 1}/{pages}\n"
-            f"+ Use /command for slash commands\n"
-            f"```"
-        )
-
-        lines = []
-        for cmd, info in page_cmds:
-            usage = self._cmd_usage(cmd)
-            badge = f"  ·  🔥 {self._fmt(usage)}" if usage else ""
-            base_name = cmd.split(" ", 1)[0]
-            entry = f"**`/{cmd}`**{badge}\n{info['desc']}"
-            # Only show a usage example when it's actually different from the
-            # bare command name — for no-arg commands ("balance", "faucet",
-            # ...) the "example" is just the command repeated, so skip it.
-            if info.get('example') and info['example'] not in (cmd, base_name):
-                entry += f"\n`/{info['example']}`"
-            lines.append(entry)
-
-        embed.add_field(name="📋 Commands", value="\n\n".join(lines), inline=False)
-
-        tips = {
-            "economy": "💡 Use /faucet every hour for free tokens",
-            "mining": "💡 Upgrade efficiency first for best returns",
-            "leveling": "💡 Chat and mine — both feed the same level",
-            "stats": "💡 Counters refresh every 10 minutes — Discord's own rate limit for channel renames",
-            "games": "💡 Win games to earn bonus tokens",
-            "social": "💡 Suggestions help improve the community",
-            "ai": "💡 AI can answer crypto and gaming questions",
-            "tokens": "💡 Check /sales for latest DTEM trades",
-            "nft": "💡 Any WAX collection is accepted — get your memo with /nft deposit first",
-            "reputation": "💡 Vouch for someone before you trust a trade with them",
-            "tickets": "💡 Provide detailed info for faster support",
-            "airdrops": "💡 Be quick — airdrops are time-limited",
-            "admin": "🔒 These commands require administrator permissions",
-            "network": "💡 Use /help_search to find any command",
-            "dev": "🔧 Try /github_repo to explore any project, or /site to inspect a website",
-        }
-        embed.add_field(
-            name="\u200b",
-            value=f"> {tips.get(key, '💡 Use these commands wisely')}",
-            inline=False
-        )
-
-        embed.set_footer(
-            text=f"{data['name']} • Use 🏠 to return home • {FOOTER_TEXT}",
-            icon_url=self.original_user.display_avatar.url
-        )
-        return embed
-
-    def _add_select(self):
-        select = discord.ui.Select(
-            placeholder="🔎 Choose a category...",
-            custom_id="help_category_select"
-        )
-        for key in self.section_order:
-            data = COMMAND_SECTIONS[key]
-            usage = self.section_usage.get(key, 0)
-            select.add_option(
-                label=f"{data['name']} ({len(data['commands'])})"[:100],
-                emoji=data['emoji'],
-                value=key,
-                description=f"{self._fmt(usage)} total uses" if usage else "No usage yet"
-            )
-        select.callback = self._select_callback
-        self.add_item(select)
-
-    async def _select_callback(self, interaction: discord.Interaction):
-        if interaction.user.id != self.original_user.id:
-            await interaction.response.send_message("❌ This menu is not for you.", ephemeral=True)
-            return
-        self.current_section = interaction.data['values'][0]
-        self.page = 0
-        self._update_pagination()
-        await interaction.response.edit_message(
-            embed=self._create_section_embed(self.current_section, 0),
-            view=self
-        )
-
-    def _add_pagination(self):
-        self.prev_btn = Button(emoji="◀️", style=discord.ButtonStyle.secondary)
-        self.prev_btn.callback = self._prev_page
-        self.page_btn = Button(label="1/1", style=discord.ButtonStyle.secondary, disabled=True)
-        self.home_btn = Button(emoji="🏠", label="Home", style=discord.ButtonStyle.success)
-        self.home_btn.callback = self._home
-        self.next_btn = Button(emoji="▶️", style=discord.ButtonStyle.secondary)
-        self.next_btn.callback = self._next_page
-        for b in (self.prev_btn, self.page_btn, self.home_btn, self.next_btn):
-            self.add_item(b)
-
-    def _update_pagination(self):
-        if not self.current_section:
-            self.prev_btn.disabled = True
-            self.next_btn.disabled = True
-            self.page_btn.label = f"{len(self.section_order)} categories"
-        else:
-            pages = self._pages_for_section(self.current_section)
-            self.prev_btn.disabled = self.page == 0
-            self.next_btn.disabled = self.page >= pages - 1
-            self.page_btn.label = f"{self.page + 1}/{pages}"
-
-    async def _prev_page(self, interaction: discord.Interaction):
-        if interaction.user.id != self.original_user.id:
-            await interaction.response.send_message("❌ This menu is not for you.", ephemeral=True)
-            return
-        if self.page > 0:
-            self.page -= 1
-            self._update_pagination()
-            await interaction.response.edit_message(
-                embed=self._create_section_embed(self.current_section, self.page),
-                view=self
-            )
-
-    async def _next_page(self, interaction: discord.Interaction):
-        if interaction.user.id != self.original_user.id:
-            await interaction.response.send_message("❌ This menu is not for you.", ephemeral=True)
-            return
-        pages = self._pages_for_section(self.current_section)
-        if self.page < pages - 1:
-            self.page += 1
-            self._update_pagination()
-            await interaction.response.edit_message(
-                embed=self._create_section_embed(self.current_section, self.page),
-                view=self
-            )
-
-    async def _home(self, interaction: discord.Interaction):
-        if interaction.user.id != self.original_user.id:
-            await interaction.response.send_message("❌ This menu is not for you.", ephemeral=True)
-            return
-        self.current_section = None
-        self.page = 0
-        self._update_pagination()
-        await interaction.response.edit_message(embed=self._create_home_embed(), view=self)
-
-    async def on_timeout(self):
-        for item in self.children:
-            item.disabled = True
-
-        timeout_embed = discord.Embed(
-            title="⏱️ Menu Expired",
-            description="The help menu has expired.\nUse `/help` to open it again.",
-            color=discord.Color.red()
-        )
-        timeout_embed.set_footer(text=FOOTER_TEXT)
-
-        try:
-            await self.message.edit(embed=timeout_embed, view=self)
-        except discord.HTTPException:
-            pass
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if interaction.user.id != self.original_user.id:
-            await interaction.response.send_message(
-                "❌ This menu is only for the command author.",
-                ephemeral=True
-            )
-            return False
-        return True
 
 
 class HelpCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.config_prefix = "."
+        self._emoji_task = None
 
     async def cog_load(self):
         self.config_prefix = await load_prefix(self.bot)
+        if self.bot.is_ready():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._emoji_task is None or self._emoji_task.done():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    async def cog_unload(self):
+        if self._emoji_task is not None and not self._emoji_task.done():
+            self._emoji_task.cancel()
 
     async def _load_usage(self):
         """Carga el uso real de comandos desde command_usage para ordenar categorias."""
@@ -597,65 +390,31 @@ class HelpCog(commands.Cog):
 
     @commands.hybrid_command(
         name="help",
-        description="📖 Modern and interactive help menu for DTEMPEST Bot"
+        description="Explore DCORE commands, examples and quick-start guides"
     )
     async def help(self, ctx: commands.Context):
-        prefix = self.config_prefix
+        if ctx.interaction:
+            await ctx.defer()
+        prefix = ctx.clean_prefix if ctx.interaction is None else self.config_prefix
         section_usage, cmd_usage = await self._load_usage()
-        view = ModernHelpMenu(ctx, prefix, section_usage, cmd_usage)
-        view.message = await ctx.send(embed=view.initial_embed, view=view)
+        view = ModernHelpMenu(ctx, prefix, section_usage, cmd_usage, sections=COMMAND_SECTIONS)
+        files = help_files()
+        try:
+            view.message = await ctx.send(embed=view.initial_embed, view=view, files=files)
+        except discord.Forbidden:
+            view.artwork = False
+            view.message = await ctx.send(embed=view.initial_embed, view=view)
+        finally:
+            for file in files:
+                file.close()
 
     @commands.hybrid_command(
         name="help_search",
         description="🔍 Search for commands"
     )
     async def help_search(self, ctx: commands.Context, *, query: str):
-        query_lower = query.lower()
-        results = []
-
-        for section_key, section_data in COMMAND_SECTIONS.items():
-            for cmd_name, cmd_info in section_data['commands'].items():
-                if (query_lower in cmd_name.lower() or
-                    query_lower in cmd_info.get('desc', '').lower()):
-                    results.append({
-                        'name': cmd_name,
-                        'desc': cmd_info.get('desc', ''),
-                        'example': cmd_info.get('example', ''),
-                        'category': section_data['name'],
-                        'emoji': section_data['emoji']
-                    })
-
-        if not results:
-            embed = discord.Embed(
-                title="🔍 Search Results",
-                description=f"No commands found for **'{query}'**",
-                color=discord.Color.red()
-            )
-            embed.add_field(
-                name="💡 Tips",
-                value="• Try different keywords\n• Use general terms like 'mine', 'token', 'wallet'\n• Check the spelling",
-                inline=False
-            )
-            await ctx.send(embed=embed, ephemeral=True)
-            return
-
-        embed = discord.Embed(
-            title=f"🔍 Search Results for '{query}'",
-            description=f"Found **{len(results)}** commands",
-            color=EMBED_COLOR
-        )
-
-        for i, result in enumerate(results[:10], 1):
-            embed.add_field(
-                name=f"{result['emoji']} {result['name']}",
-                value=f"{result['desc']}\n📝 Example: `/{result['example']}`\n📁 Category: {result['category']}",
-                inline=False
-            )
-
-        if len(results) > 10:
-            embed.set_footer(text=f"Showing 10 of {len(results)} results. • {FOOTER_TEXT}")
-
-        await ctx.send(embed=embed, ephemeral=True)
+        prefix = ctx.clean_prefix if ctx.interaction is None else self.config_prefix
+        await ctx.send(embed=search_embed(ctx, COMMAND_SECTIONS, query, prefix), ephemeral=True)
 
     @commands.hybrid_command(
         name="help_tutorial",
@@ -663,7 +422,15 @@ class HelpCog(commands.Cog):
     )
     async def help_tutorial(self, ctx: commands.Context):
         view = TutorialView(ctx, self.config_prefix)
-        view.message = await ctx.send(embed=view.initial_embed, view=view)
+        files = help_files()
+        try:
+            view.message = await ctx.send(embed=view.initial_embed, view=view, files=files)
+        except discord.Forbidden:
+            view.artwork = False
+            view.message = await ctx.send(embed=view._create_tutorial_embed(), view=view)
+        finally:
+            for file in files:
+                file.close()
 
 
 class TutorialView(View):
@@ -672,79 +439,19 @@ class TutorialView(View):
         self.ctx = ctx
         self.prefix = prefix
         self.current_step = 0
+        self.artwork = True
+        self.message = None
         self.tutorial_steps = [
-            {
-                'title': '🎯 Welcome to DTEMPEST Bot!',
-                'description': 'This tutorial will guide you through the basics.',
-                'content': (
-                    "**What is DTEMPEST?**\n"
-                    "A multifunctional Discord bot for token management, games, and economy.\n\n"
-                    "**Key Features:**\n"
-                    "• 💰 Multi-chain token system (WAX, ETH, BNB, Polygon)\n"
-                    "• ⛏️ Mining system to earn tokens\n"
-                    "• 🎮 Fun games to play\n"
-                    "• 🤖 AI chat and image generation\n"
-                    "• 🪂 Airdrop events\n"
-                    "• 🔐 Secure wallet integration"
-                ),
-                'footer': 'Step 1/5 • Click Next to continue'
-            },
-            {
-                'title': '💳 Setting Up Your Wallet',
-                'description': 'Learn how to manage your tokens',
-                'content': (
-                    "**Getting Started:**\n\n"
-                    "1. Use `/balance` to check your token balance\n"
-                    "2. Use `/deposit` to get deposit addresses for different chains\n"
-                    "3. Use `/withdraw` to transfer tokens out\n"
-                    "4. Use `/faucet` every hour for free tokens\n"
-                    "5. Use `/vote` on Top.gg for bonus rewards\n\n"
-                    "**Supported Chains:** WAX, Ethereum, BNB, Polygon, Base"
-                ),
-                'footer': 'Step 2/5 • Click Next to continue'
-            },
-            {
-                'title': '⛏️ Mining System',
-                'description': 'Earn tokens through mining',
-                'content': (
-                    "**Start Mining:**\n\n"
-                    "1. Use `/mine` to mine blocks\n"
-                    "2. Use `/mine_boost` for temporary 2x rewards\n"
-                    "3. Check `/mine_leaderboard` to see top miners\n\n"
-                    "**Tips:** Mine daily to build your streak!"
-                ),
-                'footer': 'Step 3/5 • Click Next to continue'
-            },
-            {
-                'title': '🤖 AI & Images',
-                'description': 'Chat with AI and generate images',
-                'content': (
-                    "**AI Commands:**\n\n"
-                    "• `/ai <message>` — Chat with DTEMPEST AI\n"
-                    "• `/ai_clear` — Clear conversation\n"
-                    "• `/chat <message>` — Talk to DTempestV0\n"
-                    "• `/imagine <prompt>` — Generate AI images\n"
-                    "• `/imagine_models` — View available models\n\n"
-                    "**Tips:** AI can answer crypto and gaming questions!"
-                ),
-                'footer': 'Step 4/5 • Click Next to continue'
-            },
-            {
-                'title': '🚀 Quick Reference',
-                'description': 'Essential commands at a glance',
-                'content': (
-                "**Essential Commands:**\n\n"
-                "**Wallet:** `/balance` · `/deposit` · `/withdraw` · `/tip`\n"
-                "**Mining:** `/mine` · `/mine_boost` · `/mine_stats`\n"
-                "**Free Tokens:** `/faucet` · `/vote` · `/tiprain`\n"
-                "**Social:** `/poll create` · `/suggest` · `/giveaway` · `/announce`\n"
-                "**AI:** `/ai` · `/imagine` · `/chat` · `/search`\n"
-                "**Tools:** `/site` · `/monitor` · `/code base64` · `/code cron`\n"
-                "**Dev:** `/github repo` · `/registry npm` · `/registry pypi` · `/registry docker`\n"
-                "**Help:** `/help` · `/help_search` · `/help_tutorial`"
-            ),
-                'footer': 'Step 5/5 • Tutorial Complete! 🎉'
-            }
+            {'title': 'Meet your DCORE companion', 'description': 'Your wallet, rewards and creative tools in one place.',
+             'content': 'Choose a category in `/help`. Pick a command to see its usage and example.', 'footer': 'Quick start 1/5'},
+            {'title': 'Set up your wallet', 'description': 'Check your balance, then choose a network.',
+             'content': '`/balance` Check your tokens\n`/deposit` Get your deposit instructions\n`/withdraw` Send tokens out\n\nFollow the address and memo instructions shown by `/deposit`.', 'footer': 'Quick start 2/5'},
+            {'title': 'Earn tokens', 'description': 'Start small and build your progress.',
+             'content': '`/mine` Mine and earn rewards\n`/mine_stats` Check your progress\n`/faucet` Claim available tokens\n`/vote` Get voting rewards', 'footer': 'Quick start 3/5'},
+            {'title': 'Create something', 'description': 'Ask a question or turn an idea into an image.',
+             'content': '`/ai <message>` Ask the AI\n`/imagine <prompt>` Create an image\n`/ai_clear` Start a fresh conversation', 'footer': 'Quick start 4/5'},
+            {'title': 'Share, your way', 'description': 'Send a tip and choose your notification settings.',
+             'content': '`/tip @user 10 DTEM` Send a tip\n`/tipdm off` Disable incoming tip DMs\n`/tipdm on` Restore tip DMs\n\nChannel mentions stay enabled.', 'footer': 'Quick start 5/5'},
         ]
         self.initial_embed = self._create_tutorial_embed()
         self._add_navigation_buttons()
@@ -754,12 +461,12 @@ class TutorialView(View):
         embed = discord.Embed(
             title=step['title'],
             description=step['description'],
-            color=EMBED_COLOR,
-            timestamp=discord.utils.utcnow()
+            color=COLOR
         )
         embed.add_field(name='\u200b', value=step['content'], inline=False)
         embed.set_footer(text=step['footer'] + f" • {FOOTER_TEXT}")
-        embed.set_thumbnail(url=THUMBNAIL_URL)
+        if self.artwork:
+            embed.set_thumbnail(url='attachment://dcore-mascot.png')
         return embed
 
     def _add_navigation_buttons(self):
@@ -768,7 +475,7 @@ class TutorialView(View):
         prev_button = Button(
             label='Previous',
             style=discord.ButtonStyle.secondary,
-            emoji='⬅️',
+            emoji=emoji(self.ctx.bot, 'previous'),
             custom_id='tutorial_prev'
         )
         prev_button.callback = self.prev_step
@@ -777,7 +484,7 @@ class TutorialView(View):
         home_button = Button(
             label='Home',
             style=discord.ButtonStyle.primary,
-            emoji='🏠',
+            emoji=emoji(self.ctx.bot, 'home'),
             custom_id='tutorial_home'
         )
         home_button.callback = self.go_home
@@ -786,7 +493,7 @@ class TutorialView(View):
         next_button = Button(
             label='Next',
             style=discord.ButtonStyle.success,
-            emoji='➡️',
+            emoji=emoji(self.ctx.bot, 'next'),
             custom_id='tutorial_next'
         )
         next_button.callback = self.next_step
@@ -811,6 +518,23 @@ class TutorialView(View):
         self.current_step = 0
         self._add_navigation_buttons()
         await interaction.response.edit_message(embed=self._create_tutorial_embed(), view=self)
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.ctx.author.id:
+            await interaction.response.send_message('Open your own quick-start guide with /help_tutorial.', ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        for item in self.children:
+            item.disabled = True
+        embed = self._create_tutorial_embed()
+        embed.set_footer(text='DCORE · Guide ended · Open /help_tutorial to continue')
+        if self.message:
+            try:
+                await self.message.edit(embed=embed, view=self)
+            except discord.HTTPException:
+                pass
 
 
 async def setup(bot):

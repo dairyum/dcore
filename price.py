@@ -6,6 +6,8 @@ import time
 
 from tools.network import IPv4Connector
 from tools.cache_utils import LRUCache
+from tools.wax_prices import positive_price, wax_token_ids, token_price, pool_price, wax_cache_key
+from tools.provider_access import provider_request
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +88,7 @@ BLOCKCHAIN_MAPPING = {
 }
 
 GECKOTERMINAL_NETWORKS = {
+    "wax": "wax",
     "ethereum": "eth",
     "polygon": "polygon_pos",
     "base": "base",
@@ -148,23 +151,27 @@ async def get_geckoterminal_price(network: str, contract_address: str):
         session = await get_session()
         url = f"{GECKOTERMINAL_API}/networks/{gt_network}/tokens/{contract_address}"
         
-        async with session.get(url) as r:
-            if r.status != 200:
-                logger.debug(f"GeckoTerminal: HTTP {r.status} for {contract_address}")
-                return 0.0
-            
-            data = await r.json()
-            attributes = data.get("data", {}).get("attributes", {})
-            price_str = attributes.get("price_usd", "0")
-            
-            price = float(price_str) if price_str else 0.0
-            
-            if price > 0:
-                price_cache[cache_key] = (price, now)
-                _source_status[f"geckoterminal:{network}"] = "online"
-                logger.debug(f"GeckoTerminal: ${price:.8f} for {contract_address[:10]}...")
-            
-            return price
+        price = 0.0
+        try:
+            async with provider_request(session, 'get', url) as r:
+                if r.status == 200:
+                    price = token_price(await r.json())
+        except Exception as e:
+            logger.debug(f"GeckoTerminal token lookup failed: {e}")
+
+        # WAX's token endpoint can return null despite priced pools.
+        if not price and gt_network == 'wax':
+            async with provider_request(session, 'get', f"{url}/pools") as pools_response:
+                if pools_response.status == 200:
+                    price, _ = pool_price(await pools_response.json(), contract_address)
+
+        if price > 0:
+            price_cache[cache_key] = (price, time.time())
+            _source_status[f"geckoterminal:{network}"] = "online"
+            logger.debug(f"GeckoTerminal: ${price:.8f} for {contract_address[:10]}...")
+        else:
+            _source_status[f"geckoterminal:{network}"] = "error"
+        return price
             
     except Exception as e:
         logger.debug(f"GeckoTerminal error: {e}")
@@ -184,7 +191,7 @@ async def get_geckoterminal_token_info(network: str, contract_address: str):
         session = await get_session()
         url = f"{GECKOTERMINAL_API}/networks/{gt_network}/tokens/{contract_address}"
         
-        async with session.get(url) as r:
+        async with provider_request(session, 'get', url) as r:
             if r.status != 200:
                 return None
             
@@ -196,35 +203,42 @@ async def get_geckoterminal_token_info(network: str, contract_address: str):
         return None
 
 # ================== ALCOR API (WAX) ==================
-async def get_wax_price(symbol: str):
-    """Get WAX token price from Alcor API."""
+async def get_wax_price(symbol: str, contract: str | None = None):
+    """Get a valid USD price from Alcor, then GeckoTerminal token/pools."""
     symbol = symbol.upper()
     now = time.time()
-    cache_key = f"wax:{symbol}"
+    cache_key = wax_cache_key(symbol, contract, WAX_TOKENS)
 
     if cache_key in price_cache:
         val, timestamp = price_cache[cache_key]
-        if now - timestamp < CACHE_TTL:
+        ttl = CACHE_TTL if positive_price(val) else NEGATIVE_CACHE_TTL
+        if now - timestamp < ttl:
             return val
 
-    mid = WAX_TOKENS.get(symbol)
+    mid, address = wax_token_ids(symbol, contract, WAX_TOKENS)
     if not mid:
         return 0.0
 
     try:
         session = await get_session()
-        async with session.get(f"{ALCOR_API}{mid}") as r:
-            if r.status != 200:
-                return 0.0
-            data = await r.json()
-            price = float(data.get("usd_price", 0)) or 0.0
-            price_cache[cache_key] = (price, now)
-            _source_status["alcor"] = "online"
-            return price
+        async with provider_request(session, 'get', f"{ALCOR_API}{mid}") as r:
+            if r.status == 200:
+                data = await r.json()
+                price = positive_price(data.get("usd_price"))
+                if price:
+                    price_cache[cache_key] = (price, time.time())
+                    _source_status["alcor"] = "online"
+                    return price
+            _source_status["alcor"] = "error"
     except Exception as e:
         logger.debug(f"Alcor error for {symbol}: {e}")
         _source_status["alcor"] = "error"
-        return 0.0
+
+    price = await get_geckoterminal_price('wax', address)
+    price = positive_price(price)
+    # Remember failures briefly, rather than hiding recovery for a full hour.
+    price_cache[cache_key] = (price, time.time())
+    return price
 
 # ================== COINGECKO API ==================
 async def get_coingecko_simple_price(coin_id: str):
@@ -240,7 +254,7 @@ async def get_coingecko_simple_price(coin_id: str):
     session = await get_session()
     params = {"ids": coin_id, "vs_currencies": "usd"}
     try:
-        async with session.get(COINGECKO_API, params=params) as r:
+        async with provider_request(session, 'get', COINGECKO_API, params=params) as r:
             if r.status != 200:
                 return 0.0
             data = await r.json()
@@ -309,7 +323,7 @@ async def get_erc20_price(symbol: str, contract_address: str | None = None, bloc
         url = f"{COINGECKO_TOKEN_API}/{platform}"
         params = {"contract_addresses": contract_address.lower(), "vs_currencies": "usd"}
         try:
-            async with session.get(url, params=params) as r:
+            async with provider_request(session, 'get', url, params=params) as r:
                 if r.status == 200:
                     data = await r.json()
                     price = data.get(contract_address.lower(), {}).get("usd", 0.0)
@@ -325,7 +339,7 @@ async def get_erc20_price(symbol: str, contract_address: str | None = None, bloc
     coin_id = coingecko_id or COINGECKO_IDS.get(symbol) or symbol.lower()
     params = {"ids": coin_id, "vs_currencies": "usd"}
     try:
-        async with session.get(COINGECKO_API, params=params) as r:
+        async with provider_request(session, 'get', COINGECKO_API, params=params) as r:
             if r.status == 200:
                 data = await r.json()
                 price = data.get(coin_id, {}).get("usd", 0.0)
@@ -372,7 +386,7 @@ async def get_token_price(token_input):
     coingecko_id = token_input.get('coingecko_id')
 
     if blockchain == 'wax':
-        return await get_wax_price(symbol)
+        return await get_wax_price(symbol, contract)
     else:
         return await get_erc20_price(symbol, contract, blockchain, coingecko_id)
 

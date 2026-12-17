@@ -1,20 +1,43 @@
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 import time
 import random
 import asyncio
-from datetime import datetime, timezone
-import json
-from tools.ratelimit import rate_limiter
+import logging
+from decimal import Decimal, ROUND_DOWN
+from tools.faucet_claims import claim_faucet, receipt_claim
+from tools.nft_actions import NFTActionError
+from pymongo.errors import AutoReconnect, NetworkTimeout, ServerSelectionTimeoutError
+from tools.ratelimit import rate_limiter, is_cooldown_exempt
+from tools.faucet_ui import reward_embed, waiting_embed, send_faucet_card, FaucetRewardView
+from tools.help_branding import prepare_emojis
 from cogs.mine import create_onchain_tx
 
 BOT_ID = "bot"
 
-cooldowns = {}
+log = logging.getLogger(__name__)
 
 class Faucet(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self._emoji_task = None
+
+    async def cog_load(self):
+        await asyncio.to_thread(self.bot.db['faucet_claims'].create_index, [('state', 1), ('receipted', 1)])
+        self.recover_receipts.add_exception_type(AutoReconnect, NetworkTimeout, ServerSelectionTimeoutError)
+        self.recover_receipts.start()
+        if self.bot.is_ready():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        if self._emoji_task is None or self._emoji_task.done():
+            self._emoji_task = asyncio.create_task(prepare_emojis(self.bot))
+
+    async def cog_unload(self):
+        self.recover_receipts.cancel()
+        if self._emoji_task is not None and not self._emoji_task.done():
+            self._emoji_task.cancel()
 
     @property
     def tokens(self):
@@ -34,35 +57,21 @@ class Faucet(commands.Cog):
         description="Claim a random token reward from the Tempest Faucet!"
     )
     async def faucet(self, ctx: commands.Context):
+        if ctx.interaction:
+            await ctx.defer()
         user_id = str(ctx.author.id)
         current_time = time.time()
+        exempt = is_cooldown_exempt(user_id)
 
         # Rate limit check
         is_banned, ban_remaining = rate_limiter.is_banned(user_id, "faucet")
-        if is_banned:
-            mins, secs = divmod(ban_remaining, 60)
-            await ctx.send(
-                embed=discord.Embed(
-                    title="🛡️ Faucet Ban",
-                    description=f"You are temporarily banned from using the faucet for {int(mins)}m {int(secs)}s due to spam.",
-                    color=discord.Color.red()
-                ), ephemeral=True
-            )
+        if is_banned and not exempt:
+            await send_faucet_card(ctx, waiting_embed(self.bot, current_time + ban_remaining, banned=True), ephemeral=True)
             return
 
-        last_claim_time = cooldowns.get(user_id, 0)
-
-        # Check if 1 hour has passed (3600 seconds)
-        if current_time - last_claim_time < 3600:
-            remaining_time = 3600 - (current_time - last_claim_time)
-            minutes, seconds = divmod(remaining_time, 60)
-            await ctx.send(
-                embed=discord.Embed(
-                    title="⏳ Faucet on Cooldown",
-                    description=f"You can claim again in **{int(minutes)}m {int(seconds)}s**.",
-                    color=discord.Color.red()
-                ), ephemeral=True
-            )
+        cooldown = await asyncio.to_thread(self.bot.db['faucet_cooldowns'].find_one, {'_id': user_id}) or {}
+        if not exempt and cooldown.get('next_at', 0) > current_time:
+            await send_faucet_card(ctx, waiting_embed(self.bot, cooldown['next_at']), ephemeral=True)
             return
 
         # Get bot's balances (from .balbot / BOT_ID)
@@ -84,7 +93,7 @@ class Faucet(commands.Cog):
             balance = get_val(bot_wallet, t['symbol'], t['blockchain'])
             
             # Skip if bot has no balance
-            if balance <= 0:
+            if balance <= 0 or 10 ** (-int(t.get('precision', 8))) > (0.01 if t['blockchain'].lower() == 'wax' else 0.05):
                 continue
                 
             # Exclude Base blockchain as requested
@@ -108,65 +117,55 @@ class Faucet(commands.Cog):
         else:
             tokens_awarded = round(random.uniform(0.001, 0.05), reward_token['precision'])
 
+        tokens_awarded = max(10 ** (-int(reward_token.get('precision', 8))), tokens_awarded)
         # Ensure bot has enough for the awarded amount
         bot_current_bal = get_val(bot_wallet, reward_symbol, reward_token['blockchain'])
         if bot_current_bal < tokens_awarded:
             tokens_awarded = bot_current_bal # Give what's left if less than random
 
-        # Update the last claim time ONLY if successful
-        cooldowns[user_id] = current_time
-        rate_limiter.record_use(user_id, "faucet")
-
-        # Deduct from bot's balance atomically (prevent negative balance)
-        deduct_result = self.bot.wallets_collection.update_one(
-            {'user_id': BOT_ID, reward_symbol: {'$gte': tokens_awarded}},
-            {'$inc': {reward_symbol: -tokens_awarded}}
-        )
-        if deduct_result.modified_count == 0:
-            await ctx.send("🚫 The bot doesn't have enough funds for this claim.", ephemeral=True)
-            cooldowns.pop(user_id, None)
+        unit = Decimal(1).scaleb(-int(reward_token.get('precision', 8)))
+        tokens_awarded = float(Decimal(str(tokens_awarded)).quantize(unit, rounding=ROUND_DOWN))
+        reference = str(ctx.interaction.id if ctx.interaction else ctx.message.id)
+        try:
+            claim = await claim_faucet(self.bot, user_id, reward_token, tokens_awarded,
+                                       exempt=exempt, reference=user_id + ':' + reference, now=current_time,
+                                       guild_id=ctx.guild.id if ctx.guild else None, channel_id=ctx.channel.id)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
             return
+        if claim['state'] == 'waiting':
+            await send_faucet_card(ctx, waiting_embed(self.bot, claim['next_at']), ephemeral=True)
+            return
+        if not exempt:
+            rate_limiter.record_use(user_id, 'faucet')
+        try:
+            await receipt_claim(self.bot, claim)
+        except Exception:
+            log.exception('Faucet receipt pending: %s', claim['_id'])
+        current_time = claim['claimed_at']
+        tokens_awarded = claim['amount']
+        reward_token = next((item for item in self.tokens if item['symbol'] == claim['token']),
+                            {**reward_token, 'symbol': claim['token'], 'precision': claim['precision']})
 
-        # Update user's wallet (Directamente en raíz)
-        self.bot.wallets_collection.update_one(
-            {'user_id': user_id},
-            {'$inc': {reward_symbol: tokens_awarded}},
-            upsert=True
-        )
+        embed = reward_embed(self.bot, ctx.author, tokens_awarded, reward_token, current_time, exempt)
+        view = FaucetRewardView(self.bot, ctx.author, exempt, reward_data={'amount': tokens_awarded, 'token': reward_token})
+        await send_faucet_card(ctx, embed, view)
 
-        # Create on-chain transaction record
-        loop = asyncio.get_event_loop()
-        tx_hash = await create_onchain_tx(
-            loop, self.bot.transactions_collection,
-            tx_type="faucet", from_addr="DTEMPEST_FAUCET", to_addr=user_id,
-            token_symbol=reward_symbol, amount=tokens_awarded,
-            precision=reward_token.get('precision', 6),
-            description=f"Faucet claim - {reward_symbol}",
-            guild_id=ctx.guild.id if ctx.guild else None,
-            channel_id=ctx.channel.id
-        )
+    @tasks.loop(seconds=30)
+    async def recover_receipts(self):
+        if not self.bot.is_ready():
+            return
+        rows = await asyncio.to_thread(lambda: list(self.bot.db['faucet_claims'].find(
+            {'state': 'claimed', 'receipted': False}).limit(30)))
+        for row in rows:
+            try:
+                await receipt_claim(self.bot, row)
+            except Exception:
+                log.exception('Could not recover faucet receipt %s', row['_id'])
 
-        # Simple, clean embed as requested
-        embed = discord.Embed(
-            title="🎁 Faucet Reward Claimed!",
-            description=f"The Tempest Faucet has granted you a reward from the bot's treasury.",
-            color=discord.Color.green(),
-            timestamp=datetime.now(timezone.utc)
-        )
-        
-        embed.add_field(
-            name="💰 Reward",
-            value=f"{self.format_quantity(tokens_awarded, reward_token)}",
-            inline=False
-        )
-        
-        embed.add_field(name="🌐 Network", value=reward_token['blockchain'].upper(), inline=True)
-        embed.add_field(name="⏰ Next Claim", value="In 1 hour", inline=True)
-        embed.add_field(name="🔗 Explorer", value=f"[View Transaction](https://bot.dtempest.site/explore/tx/{tx_hash})", inline=False)
-        
-        embed.set_footer(text=f"Sent to {ctx.author.display_name}", icon_url=ctx.author.display_avatar.url)
-        
-        await ctx.send(embed=embed)
+    @recover_receipts.before_loop
+    async def before_recover_receipts(self):
+        await self.bot.wait_until_ready()
 
 # Setup the cog
 async def setup(bot):

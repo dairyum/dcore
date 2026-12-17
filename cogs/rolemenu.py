@@ -10,13 +10,16 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 from discord.ui import View
+from bson import ObjectId
 
 from tools.embeds import EMBED_COLOR, SUCCESS_COLOR, FOOTER_TEXT
+from tools.role_applications import ApplicationDecision, ApplicationError, ApplicationStart, RoleApplications, application_embed, escape
 
 log = logging.getLogger("rolemenu")
 
@@ -41,10 +44,11 @@ class RoleMenuButton(discord.ui.Button):
             emoji=_parse_emoji(entry.get("emoji")),
         )
         self.cog = cog
+        self.menu_oid = menu_oid
         self.role_id = int(entry["role_id"])
 
     async def callback(self, interaction: discord.Interaction):
-        await self.cog.handle_toggle(interaction, self.role_id)
+        await self.cog.handle_toggle(interaction, self.role_id, self.menu_oid)
 
 
 class RoleMenuButtonView(View):
@@ -55,7 +59,7 @@ class RoleMenuButtonView(View):
 
 
 class RoleMenuSelect(discord.ui.Select):
-    def __init__(self, cog, menu_oid: str, roles: list):
+    def __init__(self, cog, menu_oid: str, roles: list, exclusive=False):
         options = [
             discord.SelectOption(
                 label=(entry.get("label") or entry["role_id"])[:100],
@@ -68,21 +72,22 @@ class RoleMenuSelect(discord.ui.Select):
             custom_id=f"rms:{menu_oid}",
             placeholder="Select your roles...",
             min_values=0,
-            max_values=len(options) or 1,
+            max_values=1 if exclusive else len(options) or 1,
             options=options,
         )
         self.cog = cog
+        self.menu_oid = menu_oid
 
     async def callback(self, interaction: discord.Interaction):
         menu_role_ids = {int(o.value) for o in self.options}
         selected_ids = {int(v) for v in self.values}
-        await self.cog.handle_select(interaction, menu_role_ids, selected_ids)
+        await self.cog.handle_select(interaction, menu_role_ids, selected_ids, self.menu_oid)
 
 
 class RoleMenuSelectView(View):
     def __init__(self, cog, menu_doc: dict):
         super().__init__(timeout=None)
-        self.add_item(RoleMenuSelect(cog, str(menu_doc["_id"]), menu_doc.get("roles", [])))
+        self.add_item(RoleMenuSelect(cog, str(menu_doc["_id"]), menu_doc.get("roles", []), menu_doc.get('exclusive', False)))
 
 
 class RoleMenu(commands.Cog):
@@ -91,11 +96,16 @@ class RoleMenu(commands.Cog):
         self.config_col = bot.db["rolemenu_config"]
         self.menus_col = bot.db["role_menus"]
         self._registered_menu_ids = set()
+        self._member_locks = {}
+        self.applications = RoleApplications(self)
         bot.loop.create_task(self._register_existing_views())
         self.sync_dashboard_menus.start()
 
     def cog_unload(self):
         self.sync_dashboard_menus.cancel()
+
+    async def cog_load(self):
+        await self.applications.indexes()
 
     # ------------------------------------------------------------------
     # Persistent view (re)registration — covers bot restarts AND menus
@@ -122,7 +132,7 @@ class RoleMenu(commands.Cog):
         except Exception as e:
             log.warning(f"Failed to register role menu view {mid}: {e}")
 
-    @tasks.loop(seconds=30)
+    @tasks.loop(seconds=60)
     async def sync_dashboard_menus(self):
         loop = asyncio.get_event_loop()
         docs = await loop.run_in_executor(None, lambda: list(
@@ -146,6 +156,8 @@ class RoleMenu(commands.Cog):
             return "That role is managed by an integration/bot and can't be manually assigned."
         if role >= guild.me.top_role:
             return "I can't assign that role — it's positioned above or equal to my own top role. Move my role higher in Server Settings > Roles."
+        if any(getattr(role.permissions, key, False) for key in ('administrator', 'manage_guild', 'manage_roles', 'manage_channels', 'manage_webhooks', 'ban_members', 'kick_members', 'moderate_members')):
+            return 'Privileged staff roles cannot be self-assigned.'
         return None
 
     async def _get_config(self, guild_id):
@@ -159,13 +171,17 @@ class RoleMenu(commands.Cog):
         ))
 
     def _build_embed(self, doc: dict) -> discord.Embed:
-        style_note = (
+        style_note = "Choose a role to apply. A moderator will review your answer." if (doc.get("approval") or {}).get("enabled") else (
             "Pick your roles from the dropdown below, then confirm."
             if doc.get("style") == "dropdown"
             else "Click a button below to toggle that role on yourself."
         )
         desc = doc.get("description") or ""
         desc = (desc + "\n\n" if desc else "") + f"-# {style_note}"
+        if doc.get('exclusive'):
+            desc += '\nChoose only one role from this menu.'
+        if doc.get('required_role'):
+            desc += f"\nRequires <@&{doc['required_role']}>."
         embed = discord.Embed(title=doc.get("title", "Role Menu"), description=desc, color=EMBED_COLOR)
         embed.set_footer(text=FOOTER_TEXT)
         return embed
@@ -189,71 +205,74 @@ class RoleMenu(commands.Cog):
     # ------------------------------------------------------------------
     # Interaction handlers — shared by both view styles
     # ------------------------------------------------------------------
-    async def handle_toggle(self, interaction: discord.Interaction, role_id: int):
-        guild = interaction.guild
-        if not guild:
+    async def _apply_menu(self, interaction, menu_oid, selected_ids=None, toggle=None):
+        if not interaction.guild:
+            await interaction.response.send_message('Use this menu inside its server.', ephemeral=True)
             return
-        role = guild.get_role(role_id)
-        if not role:
-            await interaction.response.send_message("❌ That role no longer exists.", ephemeral=True)
-            return
-        member = guild.get_member(interaction.user.id) or interaction.user
+        await interaction.response.defer(ephemeral=True)
+        key = (interaction.guild.id, interaction.user.id)
+        lock = self._member_locks.setdefault(key, asyncio.Lock())
         try:
-            if role in member.roles:
-                await member.remove_roles(role, reason="Role menu toggle")
-                await interaction.response.send_message(f"➖ Removed **{role.name}**.", ephemeral=True)
-            else:
-                await member.add_roles(role, reason="Role menu toggle")
-                await interaction.response.send_message(f"➕ Added **{role.name}**.", ephemeral=True)
-        except discord.Forbidden:
-            await interaction.response.send_message(
-                "❌ I don't have permission to manage that role — ask an admin to check my role position.",
-                ephemeral=True
-            )
+            async with lock:
+                doc = await asyncio.to_thread(self.menus_col.find_one,
+                    {'_id': ObjectId(menu_oid), 'guild_id': str(interaction.guild.id), 'posted': True,
+                     'message_id': str(interaction.message.id), 'channel_id': str(interaction.channel_id)})
+                if not doc:
+                    await interaction.followup.send('This menu is no longer active. Ask an admin to post it again.', ephemeral=True)
+                    return
+                member = await interaction.guild.fetch_member(interaction.user.id)
+                allowed = {int(entry['role_id']) for entry in doc.get('roles', [])}
+                held = {role.id for role in member.roles} & allowed
+                selected = set(selected_ids or [])
+                if toggle is not None:
+                    selected = held - {toggle} if toggle in held else ({toggle} if doc.get('exclusive') else held | {toggle})
+                if not selected <= allowed or (doc.get('exclusive') and len(selected) > 1):
+                    await interaction.followup.send('Choose only one current option from this menu.' if doc.get('exclusive') else 'This menu changed. Open its current options.', ephemeral=True)
+                    return
+                adding, removing = selected - held, held - selected
+                required = doc.get('required_role')
+                if adding and required and not member.get_role(int(required)):
+                    await interaction.followup.send(f'You need <@&{required}> before choosing a role.', ephemeral=True,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+                    return
+                roles = {rid: interaction.guild.get_role(rid) for rid in adding | removing}
+                if any(role is None or self._is_assignable(interaction.guild, role) for role in roles.values()):
+                    await interaction.followup.send('A menu role is missing, privileged or above my role. Ask an admin to review it.', ephemeral=True)
+                    return
+                approval = doc.get("approval") or {}
+                if adding and approval.get("enabled"):
+                    if len(adding) != 1:
+                        await interaction.followup.send("Choose one new role at a time when applying for approval.", ephemeral=True)
+                        return
+                    role = roles[next(iter(adding))]
+                    prompt = discord.Embed(title=f"Apply for {role.name}", description=escape(approval["question"]), color=EMBED_COLOR)
+                    await interaction.followup.send(embed=prompt, view=ApplicationStart(self.applications, member.id, doc, role),
+                                                    ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+                    return
+                # Remove conflicting roles first; restore them if assigning the new role fails.
+                if removing:
+                    await member.remove_roles(*(roles[rid] for rid in removing), reason='DCORE role menu')
+                try:
+                    if adding:
+                        await member.add_roles(*(roles[rid] for rid in adding), reason='DCORE role menu')
+                except discord.HTTPException:
+                    if removing:
+                        await member.add_roles(*(roles[rid] for rid in removing), reason='Restore role menu selection')
+                    raise
+                await interaction.followup.send('Roles updated.' if adding or removing else 'No changes to make.', ephemeral=True)
+        except (discord.HTTPException, ValueError):
+            await interaction.followup.send('Unable to update roles. Check permissions and try again.', ephemeral=True)
+        finally:
+            # Keep a lock while other clicks are queued, then release its registry entry.
+            if not lock.locked() and not getattr(lock, '_waiters', None):
+                self._member_locks.pop(key, None)
 
-    async def handle_select(self, interaction: discord.Interaction, menu_role_ids: set, selected_ids: set):
-        guild = interaction.guild
-        if not guild:
-            return
-        member = guild.get_member(interaction.user.id) or interaction.user
-        to_add, to_remove = [], []
-        for rid in menu_role_ids:
-            role = guild.get_role(rid)
-            if not role:
-                continue
-            has = role in member.roles
-            wants = rid in selected_ids
-            if wants and not has:
-                to_add.append(role)
-            elif not wants and has:
-                to_remove.append(role)
+    async def handle_toggle(self, interaction, role_id, menu_oid):
+        await self._apply_menu(interaction, menu_oid, toggle=role_id)
 
-        if not to_add and not to_remove:
-            await interaction.response.send_message("No changes to make.", ephemeral=True)
-            return
+    async def handle_select(self, interaction, menu_role_ids, selected_ids, menu_oid):
+        await self._apply_menu(interaction, menu_oid, selected_ids=selected_ids)
 
-        try:
-            if to_add:
-                await member.add_roles(*to_add, reason="Role menu selection")
-            if to_remove:
-                await member.remove_roles(*to_remove, reason="Role menu selection")
-        except discord.Forbidden:
-            await interaction.response.send_message(
-                "❌ I don't have permission to manage one of those roles — ask an admin to check my role position.",
-                ephemeral=True
-            )
-            return
-
-        parts = []
-        if to_add:
-            parts.append("Added: " + ", ".join(r.name for r in to_add))
-        if to_remove:
-            parts.append("Removed: " + ", ".join(r.name for r in to_remove))
-        await interaction.response.send_message("✅ " + " • ".join(parts), ephemeral=True)
-
-    # ------------------------------------------------------------------
-    # Commands
-    # ------------------------------------------------------------------
     @commands.hybrid_group(name="rolemenu", description="Self-assignable role menus", invoke_without_command=True)
     @commands.guild_only()
     async def rolemenu_group(self, ctx: commands.Context):
@@ -267,6 +286,9 @@ class RoleMenu(commands.Cog):
                 "`/rolemenu removerole <menu#> <role>` — remove a role option (admin)\n"
                 "`/rolemenu post <menu#> [channel]` — post the menu (admin)\n"
                 "`/rolemenu list` — list this server's menus (admin)\n"
+                "`/rolemenu approval` — configure applications for a menu\n"
+                "`/rolemenu review` — review applications (moderator)\n"
+                "`/rolemenu applications` — view your own applications\n"
                 "`/rolemenu delete <menu#>` — delete a menu (admin)\n\n"
                 "Role menus can also be created and managed from the dashboard's Server Settings page."
             ),
@@ -323,6 +345,114 @@ class RoleMenu(commands.Cog):
         )
         await ctx.send(embed=embed, ephemeral=True)
 
+    @rolemenu_group.command(name="rules", description="Set exclusive selection and an optional prerequisite role for a menu")
+    @commands.has_guild_permissions(manage_guild=True)
+    @commands.guild_only()
+    async def menu_rules(self, ctx, menu_number: int, exclusive: bool = False,
+                         required_role: discord.Role = None, clear_required: bool = False):
+        doc = await self._get_menu(ctx.guild.id, menu_number)
+        if not doc:
+            await ctx.send('Menu not found in this server.', ephemeral=True)
+            return
+        required = None if clear_required else (str(required_role.id) if required_role else doc.get('required_role'))
+        if required and required in {entry['role_id'] for entry in doc.get('roles', [])}:
+            await ctx.send('The prerequisite must be a role outside this menu.', ephemeral=True)
+            return
+        changes = {'exclusive': exclusive, 'required_role': required}
+        await asyncio.to_thread(self.menus_col.update_one, {'_id': doc['_id']}, {'$set': changes})
+        doc.update(changes)
+        await self._sync_posted_message(ctx.guild, doc)
+        await ctx.send('Menu rules updated. Existing selections are reconciled on the next use.', ephemeral=True)
+
+    @rolemenu_group.command(name="approval", description="Require moderator approval for new roles from this menu")
+    @app_commands.describe(menu_number="Role menu number", enabled="Require members to apply before a role is granted",
+                           question="Question members must answer (up to 100 characters)")
+    @commands.has_guild_permissions(manage_guild=True, manage_roles=True)
+    @commands.guild_only()
+    async def menu_approval(self, ctx, menu_number: int, enabled: bool, question: str = None):
+        await ctx.defer(ephemeral=True)
+        doc = await self._get_menu(ctx.guild.id, menu_number)
+        if not doc:
+            await ctx.send("Menu not found in this server.", ephemeral=True)
+            return
+        previous = doc.get("approval") or {}
+        question = question.strip() if question is not None else previous.get("question", "")
+        if (enabled and not question) or len(question) > 100:
+            await ctx.send("Set an application question of 1–100 characters.", ephemeral=True)
+            return
+        if previous.get("enabled") is enabled and previous.get("question") == question:
+            await ctx.send("This menu already uses those approval settings.", ephemeral=True)
+            return
+        approval = {"enabled": enabled, "question": question, "revision": uuid4().hex}
+        await asyncio.to_thread(self.menus_col.update_one,
+                                {"_id": doc["_id"], "guild_id": str(ctx.guild.id)}, {"$set": {"approval": approval}})
+        doc["approval"] = approval
+        await self._sync_posted_message(ctx.guild, doc)
+        await ctx.send("Applications are now required for new selections from this menu." if enabled
+                       else "New selections from this menu no longer require approval.", ephemeral=True)
+
+    @rolemenu_group.command(name="review", description="Privately review pending role applications in this server")
+    @commands.has_guild_permissions(manage_roles=True)
+    @commands.guild_only()
+    async def review_applications(self, ctx, application_id: str = None):
+        await self._applications_panel(ctx, application_id, reviewer=True)
+
+    @rolemenu_group.command(name="applications", description="Privately view the status of your role applications")
+    @commands.guild_only()
+    async def my_applications(self, ctx, application_id: str = None):
+        await self._applications_panel(ctx, application_id, reviewer=False)
+
+    async def _applications_panel(self, ctx, application_id, reviewer):
+        if not ctx.interaction:
+            command = "review" if reviewer else "applications"
+            await ctx.send(f"Open /rolemenu {command} in Discord to view applications privately.")
+            return
+        await ctx.defer(ephemeral=True)
+        member_scope = None if reviewer else ctx.author.id
+
+        async def authorized(guild, user_id, send):
+            if reviewer:
+                try:
+                    await self.applications.check_reviewer(guild, user_id)
+                except (ApplicationError, discord.HTTPException):
+                    await send("You need Manage Roles permission to review applications.", ephemeral=True)
+                    return False
+            return True
+
+        async def detail(send, guild, actor, identifier):
+            row = await self.applications.lookup(guild.id, identifier, member_scope)
+            if not row:
+                await send("Application not found.", ephemeral=True)
+                return
+            view = ApplicationDecision(self.applications, row, actor) if reviewer and row["state"] in ("pending", "processing") else None
+            await send(embed=application_embed(row), view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+        if not await authorized(ctx.guild, ctx.author.id, ctx.send):
+            return
+        if application_id:
+            await detail(ctx.send, ctx.guild, ctx.author.id, application_id.strip().lower())
+            return
+        rows = await self.applications.recent(ctx.guild.id, member_scope)
+        if not rows:
+            await ctx.send("There are no applications to show.", ephemeral=True)
+            return
+        picker = discord.ui.Select(placeholder="Open an application", options=[
+            discord.SelectOption(label=f"{row['role_name'][:70]} · {row['state']}", value=row["_id"],
+                                 description=f"Member {row['member_id']}") for row in rows])
+
+        async def show(interaction):
+            if interaction.user.id != ctx.author.id or interaction.guild_id != ctx.guild.id:
+                await interaction.response.send_message("Open your own application list.", ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            if await authorized(interaction.guild, interaction.user.id, interaction.followup.send):
+                await detail(interaction.followup.send, interaction.guild, interaction.user.id, picker.values[0])
+
+        picker.callback = show
+        view = discord.ui.View(timeout=300)
+        view.add_item(picker)
+        await ctx.send("Showing up to ten applications. Choose one to see its answer and status.", view=view, ephemeral=True)
+
     @rolemenu_group.command(name="addrole", description="Add a role option to a menu (admin)")
     @app_commands.describe(
         menu_number="The menu's number (see /rolemenu list)",
@@ -342,6 +472,9 @@ class RoleMenu(commands.Cog):
             return
         if any(r["role_id"] == str(role.id) for r in doc.get("roles", [])):
             await ctx.send(f"❌ {role.mention} is already on this menu.", ephemeral=True)
+            return
+        if str(role.id) == doc.get('required_role'):
+            await ctx.send('The prerequisite must stay outside this menu.', ephemeral=True)
             return
         err = self._is_assignable(ctx.guild, role)
         if err:

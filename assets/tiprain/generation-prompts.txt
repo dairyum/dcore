@@ -1,0 +1,12 @@
+DCORE TIPRAIN ARTWORK
+Mode: built-in image_gen. Reference images: dashboard/public/hero_clean.png and dashboard/public/logo.png.
+Production background: assets/tiprain/rain-background.jpg.
+Custom emoji: assets/help/emojis/dcore_rain.png.
+Original outputs are preserved in assets/tiprain/source/.
+tools/tiprain_ui.py renders actual pool, duration, interval and delivered-reward data over the background.
+
+BACKGROUND PROMPT
+Create a premium illustrated background for DCORE's Discord token-rain event card, panoramic 2.5:1. Match reference mascot identity exactly: purple-black armored robot, long pointed helmet fins, bright cyan almond eyes and luminous cyan D chest emblem. RIGHT 40 percent: confident waist-up mascot summoning a storm of glowing gold and cyan coins from a floating violet thundercloud with brilliant cyan lightning and purple energy swirls. Dramatic gaming reward-event illustration, luxurious polished metal, rich depth, celebratory and powerful. LEFT 55 percent is almost empty very dark midnight navy for dynamic event data later. Border: elaborate angular cyan-violet HUD frame, tiny stars and electric accents confined to perimeter. Brightest elements on right, do not clutter left with coins or clouds. No text, numbers, captions or watermark; no logos except D on the mascot. Full rectangular artwork, not mockup.
+
+ICON PROMPT
+Create one square custom Discord emoji for DCORE's token rain: a bold glossy VIOLET THUNDERCLOUD with a bright CYAN LIGHTNING BOLT and THREE large GOLD COINS falling below, one coin bearing a cyan D medallion. Reference image gives purple metallic armor/cyan highlights brand palette, do not draw a face. Premium stylized 3D gaming inventory icon, very few large shapes, thick strong silhouette readable at 24px. Centered fills 88 percent of square. Actual transparent background. No hexagon frame, no text or captions, no watermark, no background glow.
