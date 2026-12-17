@@ -1,0 +1,13 @@
+{
+  "name": "wax-nft-sales-bot",
+  "version": "2.0.0",
+  "description": "Track WAX NFT sales for novopangeaio on AtomicHub and send Discord webhook notifications",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "cross-fetch": "^3.1.5",
+    "dotenv": "^16.0.3"
+  }
+}

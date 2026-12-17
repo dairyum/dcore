@@ -57,3 +57,13 @@ temp_images/
 # OS
 .DS_Store
 Thumbs.db
+
+# Standalone scripts with Discord webhook tokens hardcoded
+bot2.py
+bot3.py
+bot4.py
+
+# salesnft runtime state (rewritten on every check)
+salesnft/lastSaleId.json
+salesnft/lastDropId.json
+salesnft/node_modules/
