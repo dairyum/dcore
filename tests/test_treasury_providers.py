@@ -95,6 +95,20 @@ class TreasuryTests(unittest.TestCase):
         db.client.start_session.assert_called_once_with(snapshot=True)
         self.assertEqual(collections["token_giveaways"].find.call_args.kwargs["session"], "snapshot")
 
+    def test_pending_wax_debit_is_still_a_treasury_reserve(self):
+        db = MagicMock()
+        collections = defaultdict(MagicMock)
+        db.__getitem__.side_effect = collections.__getitem__
+        db.client.start_session.return_value = nullcontext("snapshot")
+        collections["wax_withdrawals"].find.return_value = [
+            {"reference": "receipt", "amount": "6.0", "token": "WAX"}]
+        specs = token_specs([{"symbol": "WAX", "blockchain": "wax", "contract": "eosio.token"}])
+        totals, _, _, reserves, _, _, _ = read_snapshot(db, specs, datetime.now(timezone.utc))
+        self.assertEqual(totals["wax", "WAX"]["reserved"], 6)
+        self.assertEqual(reserves[0]["reference"], "receipt")
+        self.assertEqual(collections["wax_withdrawals"].find.call_args.args[0],
+                         {"state": {"$in": ["reserved", "pending"]}})
+
     def test_wax_receipt_requires_matching_transfer_and_irreversible_block(self):
         tx_id = "7" * 64
         event = {"id": tx_id, "block_num": 10, "trx": {"receipt": {"status": "executed"}}, "traces": [{

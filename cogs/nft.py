@@ -1,4 +1,5 @@
 import discord
+from tools.admin_access import bot_admin
 from discord.ext import commands, tasks
 from discord.ui import Button, View
 import aiohttp
@@ -499,7 +500,7 @@ class NFTWallet(commands.Cog):
         # discord.py's commands.is_owner() depends on bot.owner_id/owner_ids
         # being set (or falls back to whatever Discord's Developer Portal
         # says owns the app). Check the configured owner IDs directly instead.
-        return str(user_id) == str(getattr(self.bot, "admin_id", "")) or str(user_id) == "1336351686167629967"
+        return bot_admin(self.bot, user_id)
 
     async def cog_load(self):
         await asyncio.to_thread(self.deposits.memos.indexes)

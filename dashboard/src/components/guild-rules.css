@@ -1,0 +1,34 @@
+.guild-rules { padding:clamp(14px,3vw,30px); max-width:1040px; margin:auto; }
+.guild-rules header,.guild-rules footer,.guild-rules li { display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap; }
+.guild-rules h2,.guild-rules h3 { font-family:var(--font-display); }
+.guild-rules h2 { font-size:24px; }
+.guild-rules p { font-size:14px; line-height:1.55; color:var(--text-secondary); margin:6px 0; }
+.guild-rules [role=alert] { color:#ff95a6; }
+.guild-rules fieldset { border:0; min-width:0; }
+.guild-rules label { display:grid; gap:7px; min-width:0; font-size:14px; }
+.guild-rules :is(input,select,textarea,button) { font:inherit; font-size:14px; color:var(--text-primary); min-width:0; border:1px solid #38465a; background:var(--bg-input); border-radius:8px; padding:10px 12px; min-height:42px; }
+.guild-rules :is(input,select,textarea) { width:100%; resize:vertical; }
+.guild-rules input::placeholder { color:#909baa; opacity:1; }
+.guild-rules button { cursor:pointer; background:#172638; font-weight:600; }
+.guild-rules button:not(:disabled):hover { border-color:var(--cyan); }
+.guild-rules button:disabled { opacity:.55; cursor:default; }
+.guild-rules :focus-visible { outline:2px solid var(--cyan); outline-offset:2px; }
+.guild-rules :is(.rule-add,.rule-columns,.rule-details) { display:grid; gap:16px; margin:20px 0; }
+.guild-rules .rule-add { grid-template-columns:minmax(0,1fr) 155px auto; align-items:end; }
+.guild-rules .rule-columns { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.guild-rules .rule-details { grid-template-columns:175px minmax(0,1fr); }
+.guild-rules h3 { font-size:17px; padding:10px 0; border-bottom:2px solid currentColor; }
+.guild-rules .whitelisted h3 { color:#53eac1; }
+.guild-rules .blacklisted h3 { color:#ff95a6; }
+.guild-rules h3 span { float:right; }
+.guild-rules ul { max-height:280px; overflow:auto; }
+.guild-rules li { padding:5px 0; border-bottom:1px solid var(--border-dim); gap:4px; }
+.guild-rules code { font:13px var(--font-mono); overflow-wrap:anywhere; }
+.guild-rules li button { color:var(--text-secondary); background:transparent; border-color:transparent; padding:6px; font-size:13px; }
+.guild-rules footer { position:static; padding:16px 0 0; border-top:1px solid var(--border-dim); }
+.guild-rules footer p { margin-right:auto; }
+.guild-rules .rule-save { background:var(--cyan); color:#031623; }
+@media(max-width:780px) {
+  .guild-rules :is(.rule-add,.rule-columns,.rule-details) { grid-template-columns:minmax(0,1fr); }
+  .guild-rules footer p { width:100%; }
+}

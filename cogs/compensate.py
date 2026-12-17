@@ -5,6 +5,7 @@ import logging
 from datetime import datetime, timezone
 
 import discord
+from tools.admin_access import bot_admin
 from discord.ext import commands
 from discord import app_commands
 
@@ -12,7 +13,6 @@ from cogs.mine import create_onchain_tx
 
 logger = logging.getLogger(__name__)
 
-ADMIN_IDS = {1005571216679112775, 1336351686167629967}
 MAX_COMPENSATE = 1_000_000_000
 
 
@@ -56,10 +56,7 @@ class Compensate(commands.Cog):
             uid = int(user_id)
         except (TypeError, ValueError):
             return False
-        if uid in ADMIN_IDS:
-            return True
-        admin_id = getattr(self.bot, "admin_id", None)
-        return admin_id is not None and uid == int(admin_id)
+        return bot_admin(self.bot, uid)
 
     def format_amount(self, amount, precision=8):
         if amount == 0:

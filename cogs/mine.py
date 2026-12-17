@@ -29,7 +29,6 @@ logger = logging.getLogger(__name__)
 BOT_ID = "bot"
 
 # Admin exempt from mining cooldowns (both the wallet-based and rate-limiter checks)
-NO_COOLDOWN_USER_ID = "1336351686167629967"
 
 COLORS = {
     'primary': 0x00BFFF,
@@ -835,7 +834,7 @@ class MiningSimulator(commands.Cog):
                 used_overclock = True
                 overclock_charges = oc_result.get('overclock_charges', 0)
 
-        if not used_overclock and user_id != NO_COOLDOWN_USER_ID and not is_cooldown_exempt(user_id):
+        if not used_overclock and not is_cooldown_exempt(user_id):
             # Wallet-based cooldown check (respects speed upgrade)
             if last_mined > 0 and time.time() - last_mined < cooldown:
                 rem = cooldown - (time.time() - last_mined)

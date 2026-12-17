@@ -7,6 +7,7 @@ from tools.ratelimit import owner_cooldown
 # one server's admin publish a permanent public accusation about a Discord
 # user is too easy to abuse or get wrong by mistake.
 import discord
+from tools.admin_access import bot_admin
 from discord.ext import commands
 from discord import app_commands
 from discord.ui import View
@@ -21,7 +22,6 @@ logger = logging.getLogger("reportscam")
 REPORT_COOLDOWN_SECONDS = 120
 MIN_REASON_LENGTH = 15
 MAX_REASON_LENGTH = 1000
-OWNER_HARDCODED_ID = "1336351686167629967"
 
 MENTION_RE = re.compile(r'^<@!?(\d+)>$')
 
@@ -73,7 +73,7 @@ class ReportScam(commands.Cog):
         self.reports_col = bot.db["scam_reports"]
 
     def _is_bot_owner(self, user_id) -> bool:
-        return str(user_id) == str(getattr(self.bot, "admin_id", "")) or str(user_id) == OWNER_HARDCODED_ID
+        return bot_admin(self.bot, user_id)
 
     async def _next_report_id(self):
         loop = asyncio.get_event_loop()

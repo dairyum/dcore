@@ -18,7 +18,8 @@ EXPLORERS = {
     "trx": "https://tronscan.org/#/transaction/", "tron": "https://tronscan.org/#/transaction/",
     "sonic": "https://sonicscan.org/tx/",
 }
-STATUS = {"processing": "Processing", "review": "Needs review", "credited": "Credited to your wallet",
+STATUS = {"pending": "Checking network outcome. Do not retry.", "refunded": "Unsent reservation returned",
+          "processing": "Processing", "review": "Needs review", "credited": "Credited to your wallet",
           "submitted": "Sent to the network"}
 
 

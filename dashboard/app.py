@@ -30,6 +30,9 @@ from concurrent.futures import ThreadPoolExecutor
 from werkzeug.serving import make_server
 from tools.wax_prices import positive_price, wax_token_ids, token_price, pool_price, wax_cache_key
 from tools.ratelimit import is_cooldown_exempt
+from tools.admin_access import panel_admin as _is_admin
+from tools.guild_policy import read_policy
+from tools.guild_policy_web import policy_routes
 
 load_dotenv(PROJECT_ENV)
 
@@ -274,7 +277,7 @@ def api_user_dashboard():
     if part == "pending":
         from tools.operation_receipts import STATUS, explorer_url, review_required
         receipts = db['wallet_operation_receipts'].find(
-            {"user_id": uid, "status": {"$in": ["processing", "review"]}},
+            {"user_id": uid, "status": {"$in": ["processing", "pending", "review"]}},
             {"kind": 1, "amount": 1, "token": 1, "network": 1, "status": 1, "created": 1, "tx_id": 1},
         ).sort("created", -1).limit(10)
         return jsonify(operations=[{
@@ -1525,20 +1528,7 @@ def api_tokens():
     })
 
 
-EXTRA_ADMIN_IDS = [1336351686167629967]
 
-
-def _admin_ids():
-    ids = set(int(x) for x in os.getenv("ADMIN_ID", "0").split(",") if x.strip().isdigit())
-    ids.update(EXTRA_ADMIN_IDS)
-    return ids
-
-
-def _is_admin(user_id):
-    try:
-        return int(user_id) in _admin_ids()
-    except (TypeError, ValueError):
-        return False
 
 
 EMBED_BOT_TOKEN = os.getenv("DISCORD_BOT_TOKEN", "")
@@ -2955,17 +2945,14 @@ def admin_required(f):
             return jsonify({"error": "unauthorized"}), 401
         if not _is_admin(user.get('user_id')):
             return jsonify({"error": "forbidden"}), 403
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            app.logger.info("Admin write requested by %s on %s", user["user_id"], request.endpoint)
         return f(*args, **kwargs)
     return decorated
 
 
 def _get_guild_config():
-    cfg = db['bot_config'].find_one({"_id": "guild_config"})
-    if not cfg:
-        cfg = {"whitelisted": [], "blacklisted": [], "minimum_members": 100, "bye_message": "BYE BYE"}
-    for key in ("whitelisted", "blacklisted"):
-        cfg.setdefault(key, [])
-    return cfg
+    return read_policy(db["bot_config"])
 
 
 def _get_webhook_config():
@@ -3663,63 +3650,7 @@ def admin_tiprain_requests_delete(request_id):
     return jsonify({"status": "ok", "message": "Rain request cancelled"})
 
 
-@app.route('/api/admin/guild_config')
-@admin_required
-def admin_guild_config_get():
-    return jsonify(_get_guild_config())
-
-
-@app.route('/api/admin/guild_config', methods=['POST'])
-@admin_required
-def admin_guild_config_save():
-    data = request.get_json(silent=True) or {}
-    cfg = _get_guild_config()
-    for key in ("whitelisted", "blacklisted"):
-        val = data.get(key)
-        if isinstance(val, list):
-            cleaned = []
-            for v in val:
-                try:
-                    cleaned.append(int(v))
-                except (TypeError, ValueError):
-                    pass
-            cfg[key] = cleaned
-    if "minimum_members" in data:
-        try:
-            cfg["minimum_members"] = max(1, int(data["minimum_members"]))
-        except (TypeError, ValueError):
-            pass
-    if "bye_message" in data:
-        cfg["bye_message"] = str(data["bye_message"])
-    db['bot_config'].update_one({"_id": "guild_config"}, {"$set": cfg}, upsert=True)
-    return jsonify({"status": "ok", "config": _get_guild_config()})
-
-
-@app.route('/api/admin/guild_config/entry', methods=['POST'])
-@admin_required
-def admin_guild_config_entry():
-    data = request.get_json(silent=True) or {}
-    list_key = data.get('list')
-    action = data.get('action')
-    try:
-        guild_id = int(data.get('guild_id', 0))
-    except (TypeError, ValueError):
-        return jsonify({"error": "invalid guild_id"}), 400
-
-    if list_key not in ("whitelisted", "blacklisted"):
-        return jsonify({"error": "list must be whitelisted or blacklisted"}), 400
-    if action not in ("add", "remove"):
-        return jsonify({"error": "action must be add or remove"}), 400
-
-    cfg = _get_guild_config()
-    entries = set(cfg.get(list_key, []))
-    if action == "add":
-        entries.add(guild_id)
-    else:
-        entries.discard(guild_id)
-    cfg[list_key] = sorted(entries)
-    db['bot_config'].update_one({"_id": "guild_config"}, {"$set": {list_key: cfg[list_key]}}, upsert=True)
-    return jsonify({"status": "ok", "config": _get_guild_config()})
+app.register_blueprint(policy_routes(db["bot_config"], admin_required, get_current_user))
 
 
 @app.route('/api/admin/webhooks')

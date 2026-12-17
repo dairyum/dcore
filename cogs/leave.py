@@ -1,4 +1,5 @@
 import discord
+from tools.admin_access import bot_admin
 from discord.ext import commands
 
 class LeaveServer(commands.Cog):
@@ -10,8 +11,7 @@ class LeaveServer(commands.Cog):
         description="Make the bot leave a server by its name or ID."
     )
     async def leave_server(self, ctx: commands.Context, *, server_name_or_id: str):
-        ADMIN_ID = 1336351686167629967
-        if ctx.author.id != ADMIN_ID:
+        if not bot_admin(self.bot, ctx.author.id):
             return  # silent — don't reveal this command exists to non-owners
         # Search for the server by its name or ID
         guild = discord.utils.find(lambda g: g.name == server_name_or_id or str(g.id) == server_name_or_id, self.bot.guilds)

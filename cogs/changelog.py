@@ -123,7 +123,7 @@ class Changelog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.changelog_col = bot.db["changelog"]
-        self.owner_id = 1005571216679112775
+        self.owner_id = getattr(bot, "admin_id", None)
 
     async def _get_next_id(self):
         loop = asyncio.get_event_loop()

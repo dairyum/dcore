@@ -14,7 +14,7 @@ from tools.treasury import Treasury, report_file
 
 # Bot's "user ID" for MongoDB storage
 BOT_ID = "bot"
-AUTHORIZED_WITHDRAWAL_ID = os.getenv("AUTHORIZED_WITHDRAWAL_ID", "1005571216679112775")  # Only this user can withdraw
+AUTHORIZED_WITHDRAWAL_ID = os.getenv("AUTHORIZED_WITHDRAWAL_ID", "")  # Only this user can withdraw
 
 class BotBalanceCommands(commands.Cog):
     def __init__(self, bot):

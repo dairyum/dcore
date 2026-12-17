@@ -44,7 +44,6 @@ const ADMIN_NAV = [
   { to: '/admin', icon: 'fas fa-shield-alt', label: 'Admin' },
 ]
 
-const FALLBACK_ADMIN_IDS = [1005571216679112775, 1336351686167629967]
 
 function UserMenu({ toolsItems = [] }) {
   const { user, authenticated, loading, login, logout } = useAuth()
@@ -146,8 +145,7 @@ function MobileAuthButton({ onClose }) {
 export default function Layout() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const { user, loading } = useAuth()
-  const uid = Number(user?.user?.id)
-  const isAdmin = user?.is_admin === true || FALLBACK_ADMIN_IDS.includes(uid)
+  const isAdmin = user?.is_admin === true
   const location = useLocation()
   const desktopNav = useRef(null)
   const mobileToggle = useRef(null)

@@ -6,6 +6,9 @@ from discord import app_commands
 from discord.ui import Button, View, Select
 import asyncio
 import logging
+import math
+from decimal import Decimal, ROUND_DOWN
+from discord.ext import tasks
 from datetime import datetime, timezone
 
 # Importar handlers modulares
@@ -29,6 +32,14 @@ from .withdraw_handlers.ltc import LtcWithdraw
 from .withdraw_handlers.base import BaseWithdraw
 
 log = logging.getLogger("withdraw")
+
+
+def available_amount(current, fee, token):
+    available = max(0, current - fee)
+    if token.get("blockchain", "").lower() == "wax":
+        unit = Decimal(1).scaleb(-int(token.get("precision", 8)))
+        return float(Decimal(str(available)).quantize(unit, rounding=ROUND_DOWN))
+    return available
 
 
 class WithdrawConfirmView(discord.ui.View):
@@ -96,8 +107,18 @@ class Withdraw(commands.Cog):
 
     async def cog_load(self):
         self.bot.add_dynamic_items(ReceiptButton)
+        self.reconcile_wax.start()
+
+    @tasks.loop(minutes=1)
+    async def reconcile_wax(self):
+        try:
+            handler = self.handlers["wax"]
+            await handler.journal.reconcile(handler.notify)
+        except Exception:
+            log.exception("WAX reconciliation unavailable")
 
     async def cog_unload(self):
+        self.reconcile_wax.cancel()
         self.bot.remove_dynamic_items(ReceiptButton)
 
     @property
@@ -170,9 +191,9 @@ class Withdraw(commands.Cog):
             if fee is None:
                 await ctx.send("⚠️ Could not price the network fee right now. Try again shortly.", ephemeral=True)
                 return
-            amount_float = max(0, current_bal - fee)
+            amount_float = available_amount(current_bal, fee, token_info)
 
-            if amount_float <= 0:
+            if not math.isfinite(amount_float) or amount_float <= 0:
                 embed = discord.Embed(
                     title="❌ Insufficient Balance",
                     description=f"Your balance is too low to cover the network fee.",
@@ -197,6 +218,8 @@ class Withdraw(commands.Cog):
 
             try:
                 amount_float = float(amount_str)
+                if not math.isfinite(amount_float) or amount_float <= 0:
+                    raise ValueError("Enter a positive amount")
             except ValueError:
                 embed = discord.Embed(
                     title="❌ Invalid Amount",
@@ -513,7 +536,7 @@ class Withdraw(commands.Cog):
                 if fee is None:
                     await ctx.send("⚠️ Could not price the network fee right now. Try again shortly.", ephemeral=True)
                     return
-                amount_float = max(0, current_bal - fee)
+                amount_float = available_amount(current_bal, fee, token_info)
             else:
                 try:
                     amount_float = float(amount_str)
@@ -521,7 +544,7 @@ class Withdraw(commands.Cog):
                     await ctx.send("❌ Invalid amount. Please use a number or `all`.", ephemeral=True)
                     return
 
-            if amount_float <= 0:
+            if not math.isfinite(amount_float) or amount_float <= 0:
                 await ctx.send("❌ Amount must be greater than zero.", ephemeral=True)
                 return
 
@@ -544,7 +567,7 @@ class Withdraw(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
             return
 
-        if amount <= 0:
+        if not math.isfinite(amount) or amount <= 0:
             embed = discord.Embed(
                 title="❌ Invalid Amount",
                 description="Amount must be greater than zero.",
@@ -633,11 +656,17 @@ class Withdraw(commands.Cog):
         except discord.HTTPException:
             pass
         try:
-            success, tx_id, error_msg = await handler.execute_withdraw(user_id, address, amount, token_info, memo)
+            kwargs = {"reference": reference} if blockchain == "wax" else {}
+            success, tx_id, error_msg = await handler.execute_withdraw(user_id, address, amount, token_info, memo, **kwargs)
         except Exception:
             success, tx_id, error_msg = False, None, "Could not verify the outcome. Contact support before retrying."
+        if success is None:
+            pending = discord.Embed(title="Withdrawal pending", description=error_msg, color=discord.Color.orange())
+            pending.add_field(name="Receipt", value=reference)
+            await msg.edit(content=None, embed=pending, view=view)
+            return
         try:
-            await asyncio.to_thread(self.bot.db["wallet_operation_receipts"].update_one, {"_id": reference},
+            await asyncio.to_thread(self.bot.db["wallet_operation_receipts"].update_one, {"_id": reference, "status": "processing"},
                                     {"$set": {"status": "submitted" if success else "review", "tx_id": tx_id}})
         except Exception:
             log.exception("Could not update withdrawal receipt %s", reference)

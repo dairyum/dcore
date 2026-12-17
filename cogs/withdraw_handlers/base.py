@@ -160,7 +160,7 @@ class EvmWithdraw:
             log.critical(f"FAILED TO REFUND {amount} {symbol}: user {user_id} not found")
         return result.matched_count > 0
 
-    async def log_withdraw(self, user_id: str, symbol: str, amount: float, fee: float, to_address: str, tx_id: str):
+    async def log_withdraw(self, user_id: str, symbol: str, amount: float, fee: float, to_address: str, tx_id: str, *, persist=True):
         """Registra el retiro en logs"""
         from datetime import datetime, timezone
 
@@ -180,7 +180,7 @@ class EvmWithdraw:
         except Exception as e:
             log.warning(f"Webhook dispatch error (withdraw): {e}")
 
-        if hasattr(self.bot, 'transactions_collection'):
+        if persist and hasattr(self.bot, 'transactions_collection'):
             loop = asyncio.get_event_loop()
             await loop.run_in_executor(
                 None,

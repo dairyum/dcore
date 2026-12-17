@@ -15,7 +15,7 @@ async def show_resume(interaction):
 
     def read():
         operation = bot.db["wallet_operation_receipts"].find_one({
-            "user_id": owner, "kind": {"$in": ["withdrawal", "withdraw"]}, "status": {"$in": ["processing", "review"]},
+            "user_id": owner, "kind": {"$in": ["withdrawal", "withdraw"]}, "status": {"$in": ["processing", "pending", "review"]},
         }, sort=[("created", -1)])
         ticket_query = {"user_id": owner, "status": "open"}
         if guild:

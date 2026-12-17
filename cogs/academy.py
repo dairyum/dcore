@@ -10,7 +10,7 @@ from discord.ext import commands
 from tools.academy import AcademyStore, verify_certificate_nft
 from tools.academy_content import MODULES, SCENARIOS, SOURCES
 from tools.academy_ui import attempt_embed, certificate_card, lesson_embed, progress_embed
-from tools.ratelimit import COOLDOWN_EXEMPT_USER_IDS
+
 
 log = logging.getLogger(__name__)
 
@@ -236,7 +236,7 @@ class Academy(commands.Cog):
 
     @academy.command(name='stock', description='Bot owner: donate one of your deposited certificate NFTs to graduation stock')
     async def stock(self, ctx, asset_id: str):
-        if str(ctx.author.id) not in COOLDOWN_EXEMPT_USER_IDS and not await self.bot.is_owner(ctx.author):
+        if ctx.author.id != getattr(self.bot, "admin_id", None) and not await self.bot.is_owner(ctx.author):
             raise PermissionError('Only the bot owner can fund certificate stock.')
         await ctx.defer(ephemeral=True)
         verified = await asyncio.to_thread(verify_certificate_nft, asset_id)

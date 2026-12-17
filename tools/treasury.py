@@ -15,7 +15,7 @@ from bson.decimal128 import Decimal128
 from tools import treasury_chain as chain
 
 
-STATES = ("processing", "review", "credited", "submitted")
+STATES = ("pending", "processing", "review", "credited", "submitted")
 SYMBOL = re.compile(r"[A-Z][A-Z0-9]{0,15}\Z")
 NETWORK = re.compile(r"[a-z][a-z0-9_-]{0,29}\Z")
 ALIASES = {"bsc": "bnb", "binance-smart-chain": "bnb", "matic": "polygon", "eth": "ethereum",
@@ -131,6 +131,9 @@ def read_snapshot(db, specs, since):
                 reserve_refs.append({"network": keys[0][0], "symbol": symbol, "amount": str(quantity),
                                      "kind": kind, "reference": str(reference)})
 
+        for row in db["wax_withdrawals"].find({"state": {"$in": ["reserved", "pending"]}},
+                {"token": 1, "amount": 1, "reference": 1}, session=session):
+            reserve(row["token"], row["amount"], "wax_withdrawal", row["reference"], "wax")
         for row in db["swap_operations"].find({"state": {"$in": ["reserved", "ready", "confirming", "review"]}},
                 {"amount": 1, "from_token": 1, "to_token": 1, "state": 1, "tx_id": 1}, session=session):
             reserve(row["from_token"], row["amount"], "swap", row["_id"], "wax")
@@ -176,7 +179,7 @@ def read_snapshot(db, specs, since):
 
         receipt_col = db["wallet_operation_receipts"]
         for entry in receipt_col.aggregate([
-            {"$match": {"status": {"$in": ["processing", "review"]}}},
+            {"$match": {"status": {"$in": ["processing", "pending", "review"]}}},
             {"$group": {"_id": {"network": "$network", "token": "$token"}, "count": {"$sum": 1}}},
         ], session=session):
             key = network_name(entry["_id"]["network"]), str(entry["_id"]["token"]).upper()

@@ -198,10 +198,7 @@ class AcademyTests(unittest.TestCase):
         certificate=self.graduate()
         result=certificate_card('Dairyum',certificate)
         with Image.open(result) as image: self.assertEqual(image.size,(1200,650))
-        directory=Path('assets/academy')
-        directory.mkdir(parents=True,exist_ok=True)
-        result.seek(0)
-        (directory/'certificate-preview.png').write_bytes(result.read())
+        self.assertTrue(result.getvalue().startswith(b'\x89PNG'))
         with Image.open(certificate_card('A very long username '*10,certificate)) as image:
             self.assertEqual(image.size,(1200,650))
 
@@ -275,6 +272,7 @@ class AcademyViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored['correct'],1)
         interaction.edit_original_response.assert_awaited_once()
 
+    @patch.dict(os.environ, {"COOLDOWN_EXEMPT_USER_IDS": "20"})
     async def test_non_owner_cannot_donate_stock_even_as_server_admin(self):
         ctx=SimpleNamespace(author=SimpleNamespace(id=20),defer=AsyncMock(),send=AsyncMock())
         with patch('cogs.academy.verify_certificate_nft') as verify:
@@ -283,6 +281,7 @@ class AcademyViewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_project_owner_can_fund_own_stock(self):
         uid=1005571216679112775
+        self.cog.bot.admin_id = uid
         self.db['user_nfts'].insert_one({'asset_id':'1000','user_id':str(uid),'status':'deposited'})
         ctx=SimpleNamespace(author=SimpleNamespace(id=uid),defer=AsyncMock(),send=AsyncMock())
         with patch('cogs.academy.verify_certificate_nft',return_value={'asset_id':'1000','collection':'academy','template_id':'1','custodian':'tempestgame1'}):

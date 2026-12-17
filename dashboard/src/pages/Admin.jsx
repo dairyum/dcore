@@ -1,8 +1,8 @@
+import GuildRules from '../components/GuildRules';
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../hooks/AuthContext';
 import { useApi } from '../hooks/useApi';
 
-const FALLBACK_ADMIN_IDS = [1005571216679112775, 1336351686167629967];
 const EVENT_TYPES = ['deposit', 'withdraw', 'sweep', 'tip'];
 
 const api = async (path, method = 'GET', body = null) => {
@@ -69,8 +69,7 @@ function AdminGate({ children }) {
     </div>
   );
 
-  const uid = Number(user.user.id);
-  const isAdmin = user.is_admin === true || FALLBACK_ADMIN_IDS.includes(uid);
+  const isAdmin = user.is_admin === true;
   if (!isAdmin) return (
     <div style={{ minHeight: '65vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px 0' }}>
       <div className="panel" style={{ maxWidth: 520, width: '100%', textAlign: 'center', padding: '54px 36px', position: 'relative', overflow: 'hidden' }}>
@@ -1108,118 +1107,6 @@ function TipRainManager() {
   );
 }
 
-function GuildConfigManager() {
-  const [config, setConfig] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [newId, setNewId] = useState('');
-  const [listKey, setListKey] = useState('whitelisted');
-  const [msg, setMsg] = useState(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try { setConfig(await api('guild_config')); } catch (e) { setMsg({ error: e.message }); }
-    finally { setLoading(false); }
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
-
-  const updateEntry = async (action, guildId, list) => {
-    try {
-      const d = await api('guild_config/entry', 'POST', { list: list || listKey, action, guild_id: guildId });
-      setConfig(d.config);
-      setMsg({ status: 'ok', message: `${action} ${guildId} on ${list || listKey}` });
-      if (action === 'add') setNewId('');
-    } catch (e) { setMsg({ error: e.message }); }
-  };
-
-  const saveAll = async () => {
-    try {
-      const d = await api('guild_config', 'POST', config);
-      setConfig(d.config);
-      setMsg({ status: 'ok', message: 'Guild config saved. The bot reloads it on startup/join.' });
-    } catch (e) { setMsg({ error: e.message }); }
-  };
-
-  const setList = (list, value) => setConfig(c => ({ ...c, [list]: value }));
-
-  const IdChips = ({ list }) => {
-    const items = config[list] || [];
-    if (items.length === 0) return <div style={{ color: 'var(--text-dim)', fontSize: 12 }}>Empty</div>;
-    return (
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-        {items.map(id => (
-          <span key={id} style={{ display: 'inline-flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderRadius: 8, background: 'var(--bg-input)', border: '1px solid var(--border-dim)', fontFamily: 'var(--font-mono)', fontSize: 12 }}>
-            {id}
-            <button onClick={() => updateEntry('remove', id, list)} style={{ background: 'none', border: 'none', color: 'var(--red)', cursor: 'pointer' }}><i className="fas fa-times"></i></button>
-          </span>
-        ))}
-      </div>
-    );
-  };
-
-  return (
-    <section>
-      <div className="section-header">
-        <div className="section-icon" style={{ background: '#a855f715', color: 'var(--purple)' }}><i className="fas fa-server"></i></div>
-        <div className="section-title">GUILD CONFIG</div>
-        <div className="section-desc">WHITELIST / BLACKLIST</div>
-      </div>
-
-      {loading || !config ? (
-        <div className="panel" style={{ textAlign: 'center', padding: 40, color: 'var(--text-dim)' }}><i className="fas fa-circle-notch fa-spin"></i> Loading config...</div>
-      ) : (
-        <div className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-          <div>
-            <div className="panel-title" style={{ marginBottom: 10 }}><i className="fas fa-check-circle" style={{ color: 'var(--emerald)' }}></i> WHITELISTED GUILDS</div>
-            <IdChips list="whitelisted" />
-          </div>
-          <div>
-            <div className="panel-title" style={{ marginBottom: 10 }}><i className="fas fa-ban" style={{ color: 'var(--red)' }}></i> BLACKLISTED GUILDS</div>
-            <IdChips list="blacklisted" />
-          </div>
-
-          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <div style={{ flex: 1, minWidth: 200 }}>
-              <Field label="GUILD ID">
-                <input value={newId} onChange={e => setNewId(e.target.value.replace(/\D/g, ''))} style={inputStyle} placeholder="e.g., 1280704703440879687" />
-              </Field>
-            </div>
-            <div>
-              <Field label="LIST">
-                <select value={listKey} onChange={e => setListKey(e.target.value)} style={{ ...inputStyle, fontFamily: 'var(--font-body)', width: 150 }}>
-                  <option value="whitelisted">Whitelist</option>
-                  <option value="blacklisted">Blacklist</option>
-                </select>
-              </Field>
-            </div>
-            <button className="btn-primary" onClick={() => newId && updateEntry('add', parseInt(newId, 10))} style={{ width: 'fit-content' }}>
-              <i className="fas fa-plus" style={{ marginRight: 8 }}></i> ADD
-            </button>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 12 }}>
-            <Field label="MINIMUM MEMBERS">
-              <input type="number" min="1" value={config.minimum_members || 100}
-                onChange={e => setList('minimum_members', parseInt(e.target.value) || 100)} style={inputStyle} />
-            </Field>
-            <Field label="BYE MESSAGE">
-              <input value={config.bye_message || 'BYE BYE'} onChange={e => setList('bye_message', e.target.value)} style={inputStyle} />
-            </Field>
-          </div>
-
-          <button className="btn-primary" style={{ width: 'fit-content' }} onClick={saveAll}>
-            <i className="fas fa-save" style={{ marginRight: 8 }}></i> SAVE CONFIG
-          </button>
-        </div>
-      )}
-
-      {msg && <div style={{ margin: '12px 0', padding: 12, borderRadius: 8, background: 'var(--bg-input)', border: '1px solid var(--border-dim)', color: msg.error ? 'var(--red)' : 'var(--emerald)', fontFamily: 'var(--font-mono)', fontSize: 12 }}>
-        {msg.error || msg.message}
-      </div>}
-    </section>
-  );
-}
-
 function WebhooksManager() {
   const [config, setConfig] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -1394,7 +1281,7 @@ const TABS = [
   { id: 'scamreports', label: 'Scam Reports', icon: 'fas fa-flag' },
   { id: 'rain', label: 'Rain Schedules', icon: 'fas fa-cloud-showers-heavy' },
   { id: 'tiprain', label: 'TipRain', icon: 'fas fa-cloud-rain' },
-  { id: 'guilds', label: 'Guild Config', icon: 'fas fa-server' },
+  { id: 'guilds', label: 'Server access', icon: 'fas fa-server' },
   { id: 'webhooks', label: 'Webhooks', icon: 'fas fa-paper-plane' },
 ];
 
@@ -1427,7 +1314,7 @@ export default function Admin() {
         {tab === 'scamreports' && <ScamReportsManager />}
         {tab === 'rain' && <RainSchedulesManager />}
         {tab === 'tiprain' && <TipRainManager />}
-        {tab === 'guilds' && <GuildConfigManager />}
+        {tab === 'guilds' && <GuildRules api={api} />}
         {tab === 'webhooks' && <WebhooksManager />}
       </div>
     </AdminGate>

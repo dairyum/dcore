@@ -17,6 +17,7 @@ from tools.faucet_ui import reward_embed, waiting_embed, FaucetRewardView
 OWNER = 1005571216679112775
 
 
+@patch.dict("os.environ", {"COOLDOWN_EXEMPT_USER_IDS": str(OWNER)})
 class OwnerCooldownTests(unittest.IsolatedAsyncioTestCase):
     async def test_shared_limiter_ignores_owner_even_with_previous_bans(self):
         limiter = RateLimiter()
@@ -73,6 +74,7 @@ class OwnerCooldownTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('@commands.cooldown(', path.read_text(encoding='utf-8-sig'), str(path))
 
 
+@patch.dict("os.environ", {"COOLDOWN_EXEMPT_USER_IDS": str(OWNER)})
 class FaucetClaimTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         from cogs.faucet import Faucet

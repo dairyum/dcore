@@ -21,7 +21,7 @@ import EmbedBuilder from './pages/EmbedBuilder'
 import ServerSettings from './pages/ServerSettings'
 import NFTs from './pages/NFTs'
 import CreatorProfile from './pages/CreatorProfile'
-import Admin from './pages/Admin'
+const Admin = lazy(() => import('./pages/Admin'))
 import Legal from './pages/Legal'
 import Terms from './pages/Terms'
 import Privacy from './pages/Privacy'
@@ -64,7 +64,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
               <Route path="/server-settings" element={<ServerSettings />} />
               <Route path="/nfts" element={<NFTs />} />
               <Route path="/creators/:creatorId" element={<CreatorProfile />} />
-              <Route path="/admin" element={<Admin />} />
+              <Route path="/admin" element={<Suspense fallback={<p role="status">Loading admin…</p>}><Admin /></Suspense>} />
               <Route path="/legal" element={<Legal />} />
               <Route path="/terms" element={<Terms />} />
               <Route path="/privacy" element={<Privacy />} />

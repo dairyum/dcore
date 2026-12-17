@@ -17,6 +17,8 @@ import asyncio
 import threading
 import atexit
 from dotenv import load_dotenv
+from tools.admin_access import configured_ids
+from tools.guild_policy import GUILD_CONFIG_DEFAULTS, read_policy
 from tools.shared_database import PROJECT_ENV, open_database
 from tools.dataIO import fileIO
 from tools.ratelimit import rate_limiter
@@ -84,7 +86,8 @@ bot.remove_command('help')
 # -------------------------------------------------
 # Constants
 # -------------------------------------------------
-ADMIN_ID = int(os.getenv("ADMIN_ID"))
+ADMIN_IDS = configured_ids("ADMIN_ID")
+ADMIN_ID = next(iter(ADMIN_IDS), None)
 LOG_SERVER_ID = int(os.getenv("LOG_SERVER_ID"))
 LOG_CHANNEL_ID = int(os.getenv("LOG_CHANNEL_ID"))
 ERROR_LOG_CHANNEL_ID = int(os.getenv("ERROR_LOG_CHANNEL_ID"))
@@ -92,6 +95,7 @@ MAIN_WALLET_ID = os.getenv("MAIN_WALLET_ID")
 FEE_RECIPIENT_ID = os.getenv("FEE_RECIPIENT_ID")
 
 # Attach to bot object for use in cogs
+bot.admin_ids = ADMIN_IDS
 bot.admin_id = ADMIN_ID
 bot.log_server_id = LOG_SERVER_ID
 bot.log_channel_id = LOG_CHANNEL_ID
@@ -136,16 +140,6 @@ async def add_xp(user_id, amount):
 bot.add_xp = add_xp
 bot.calculate_xp_for_level = calculate_xp_for_level
 
-GUILD_CONFIG_DEFAULTS = {
-    "whitelisted": [1360699488309612795, 1432036336805613610, 1404016122059030538, 1391117963721048084,
-                    1412231199367102618, 1356306196990001222, 1339542145778061364, 1293270336627802132,
-                    1317400671414124644, 1355972684810555512, 1370115651796078653,
-                    1280704703440879687, 1300165225848242318, 1339542145778061364],
-    "blacklisted": [663058054182469664, 1324150758194548828],
-    "minimum_members": 100,
-    "bye_message": "BYE BYE"
-}
-
 async def leave_unwanted_guild(guild, bot):
     config = getattr(bot, 'guild_config', GUILD_CONFIG_DEFAULTS)
     whitelisted = set(config.get("whitelisted", []))
@@ -159,7 +153,7 @@ async def leave_unwanted_guild(guild, bot):
         for channel in guild.text_channels:
             if channel.permissions_for(guild.me).send_messages:
                 try:
-                    await channel.send(bye_message)
+                    await channel.send(bye_message, allowed_mentions=discord.AllowedMentions.none())
                 except Exception:
                     pass
                 break
@@ -202,6 +196,7 @@ def ensure_mongo_indexes():
     los loops de notificacion hacen COLLSCAN sobre toda la coleccion, que es
     lo que dispara el consumo de Atlas."""
     specs = [
+        ("wax_withdrawals", [("state", 1), ("next_check", 1)], {}),
         ("wallets", [("user_id", 1)], {}),
         ("wallets", [("address", 1)], {}),
         # Cooldown de mineria por (usuario, servidor) — ver cogs/mine.py
@@ -533,20 +528,21 @@ async def before_update_bot_stats():
 # -------------------------------------------------
 # on_ready
 # -------------------------------------------------
+policy_lock = asyncio.Lock()
+
+
 async def load_guild_config():
-    loop = asyncio.get_event_loop()
-    config = await loop.run_in_executor(
-        None,
-        lambda: bot.config_collection.find_one({"_id": "guild_config"})
-    )
-    if config:
-        bot.guild_config = config
-    else:
-        bot.guild_config = GUILD_CONFIG_DEFAULTS.copy()
-        await loop.run_in_executor(
-            None,
-            lambda: bot.config_collection.insert_one({"_id": "guild_config", **bot.guild_config})
-        )
+    async with policy_lock:
+        bot.guild_config = await asyncio.to_thread(read_policy, bot.config_collection)
+
+
+@tasks.loop(seconds=15)
+async def refresh_policy():
+    try:
+        await load_guild_config()
+    except Exception:
+        logger.exception("Could not refresh server rules. Keeping the last valid policy.")
+
 
 @bot.event
 async def on_ready():
@@ -554,6 +550,8 @@ async def on_ready():
     logger.info(f"Bot online: {bot.user} ({bot.user.id})")
 
     await load_guild_config()
+    if not refresh_policy.is_running():
+        refresh_policy.start()
 
     if not rotate_status.is_running():
         rotate_status.start()
@@ -586,6 +584,7 @@ async def on_ready():
 @bot.event
 async def on_guild_join(guild):
     await asyncio.sleep(2)
+    await load_guild_config()
     left = await leave_unwanted_guild(guild, bot)
     if not left:
         logger.info(f"Joined guild: {guild.name} ({guild.id}) — Members: {guild.member_count}")

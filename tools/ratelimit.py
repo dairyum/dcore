@@ -2,11 +2,12 @@ import time
 from collections import defaultdict
 from discord.ext import commands
 
-COOLDOWN_EXEMPT_USER_IDS = frozenset({'1005571216679112775'})
+from tools.admin_access import configured_ids
 
 
 def is_cooldown_exempt(user_id):
-    return str(user_id) in COOLDOWN_EXEMPT_USER_IDS
+    grants = configured_ids("COOLDOWN_EXEMPT_USER_IDS") or configured_ids("ADMIN_ID")[:1]
+    return str(user_id) in map(str, grants)
 
 
 def owner_cooldown(rate, per, type=commands.BucketType.default):
