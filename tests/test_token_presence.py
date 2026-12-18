@@ -36,7 +36,7 @@ class TokenPresenceTests(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs('tools.token_presence', level='WARNING'):
                 await rotate_token_presence(bot)
         self.assertEqual(bot._token_presence_index, 1)
-        self.assertEqual(bot.change_presence.call_args.kwargs['activity'].name, 'DTEM | Price unavailable')
+        self.assertEqual(bot.change_presence.call_args.kwargs['activity'].name, 'NOVO | Price unavailable')
 
     async def test_missing_token_is_not_queried_as_an_unrelated_asset(self):
         bot = SimpleNamespace(tokens=[], change_presence=AsyncMock(), _token_presence_index=4)

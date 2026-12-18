@@ -73,15 +73,16 @@ class LtcDeposit(BaseDeposit):
                 amount = sum(u["value"] for u in new_utxos) / 1e8
                 new_keys = [f"{u['txid']}:{u['vout']}" for u in new_utxos]
 
-                log.info(f"LTC DEPOSIT: +{amount:.8f} LTC | Address: {address[:16]}... | User: {uid}")
-                await self.credit_balance(uid, "LTC", amount)
-                await loop.run_in_executor(
-                    None,
-                    lambda: self.wallets.update_one(
-                        {"user_id": uid},
-                        {"$addToSet": {"processed_ltc_utxos": {"$each": new_keys}}},
-                    ),
+                if len(set(new_keys)) != len(new_keys) or amount <= 0:
+                    continue
+                result = await asyncio.to_thread(
+                    self.wallets.update_one,
+                    {"_id": user_doc["_id"], "ltc_address": address, "user_id": uid,
+                     "processed_ltc_utxos": {"$nin": new_keys}},
+                    {"$inc": {"LTC": amount}, "$addToSet": {"processed_ltc_utxos": {"$each": new_keys}}},
                 )
+                if not result.modified_count:
+                    continue  # An overlapping batch won. Re-read remaining outputs on the next poll.
 
                 token_info = {"symbol": "LTC", "precision": 8}
                 extra = (

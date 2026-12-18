@@ -240,7 +240,7 @@ class Sweeper:
                                 None,
                                 lambda: self.sync_col.update_one(
                                     {"_id": f"{blockchain}_{addr.lower()}_NATIVE"},
-                                    {"$set": {"bal": 0, "swept": True, "sweep_tx": tx_hex, "last_update": datetime.now(timezone.utc)}},
+                                    {"$set": {"swept": True, "sweep_tx": tx_hex, "last_update": datetime.now(timezone.utc)}},
                                     upsert=True
                                 )
                             )
@@ -328,7 +328,8 @@ class Sweeper:
                                 None,
                                 lambda: self.sync_col.update_one(
                                     {"_id": f"{blockchain}_{addr.lower()}_{symbol}"},
-                                    {"$set": {"bal": 0, "swept": True, "sweep_tx": tx_hex, "last_update": datetime.now(timezone.utc)}},
+                                    # Submission alone does not prove the balance dropped to zero.
+                                    {"$set": {"swept": True, "sweep_tx": tx_hex, "last_update": datetime.now(timezone.utc)}},
                                     upsert=True
                                 )
                             )

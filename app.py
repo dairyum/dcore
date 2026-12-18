@@ -196,6 +196,9 @@ def ensure_mongo_indexes():
     los loops de notificacion hacen COLLSCAN sobre toda la coleccion, que es
     lo que dispara el consumo de Atlas."""
     specs = [
+        ("mine_claims", [("created", 1)], {"expireAfterSeconds": 7 * 86400}),
+        ("mine_daily", [("day", 1), ("user_id", 1)], {}),
+        ("mine_daily", [("user_id", 1), ("day", 1)], {}),
         ("wax_withdrawals", [("state", 1), ("next_check", 1)], {}),
         ("wallets", [("user_id", 1)], {}),
         ("wallets", [("address", 1)], {}),
@@ -426,6 +429,11 @@ async def reload_all_cogs():
         if filename.endswith('.py') and not filename.startswith('_'):
             cog_name = f"cogs.{filename[:-3]}"
             try:
+                if cog_name == "cogs.deposit" and (PROJECT_ENV.parent / ".dcore-live" / "deposit.disabled").is_file():
+                    if cog_name in bot.extensions:
+                        await bot.unload_extension(cog_name)
+                    logger.warning("Local deposit cog disabled: command, monitors and sweeps skipped")
+                    continue
                 if cog_name in bot.extensions:
                     await bot.reload_extension(cog_name)
                     logger.info(f"Reloaded: {cog_name}")

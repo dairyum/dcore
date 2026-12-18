@@ -1,97 +1,97 @@
 .server-control-center {
   margin: 24px 0;
   padding: clamp(16px, 3vw, 28px);
-  border: 1px solid #2c3b49;
+  border: 1px solid var(--line);
   border-radius: 14px;
-  background: #101923;
-  color: #e0eaf3;
+  background: var(--surface);
+  color: var(--text);
 }
 .server-control-head { display: flex; justify-content: space-between; gap: 16px; align-items: center; margin-bottom: 16px; }
 .server-control-head h2 { margin: 4px 0; font-size: clamp(23px, 3vw, 32px); }
-.server-control-muted { color: #afbfce; font-size: 13px; margin: 0 0 12px; }
+.server-control-muted { color: var(--text-2); font-size: 13px; margin: 0 0 12px; }
 .server-control-workspace { display: grid; grid-template-columns: 155px minmax(0, 1fr) minmax(200px, 270px); gap: 20px; margin-top: 22px; }
 .server-control-nav { display: flex; flex-direction: column; gap: 4px; align-self: start; }
 .server-control-nav button, .server-action-choices button, .server-setting-row button,
 .server-control-current > button, .server-action-history button {
   border: 1px solid transparent; border-radius: 7px; min-height: 40px;
-  background: transparent; color: #b7c8d7; padding: 8px 10px; font: inherit; font-size: 13px;
+  background: transparent; color: var(--text-2); padding: 8px 10px; font: inherit; font-size: 13px;
   cursor: pointer; text-align: left;
 }
 .server-control-nav button[aria-current], .server-action-choices .selected {
-  background: #1a3040; color: #63d9ed; border-color: #345364;
+  background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line);
 }
 .server-action-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
 .server-action-choices button, .server-setting-row button, .server-control-current > button {
-  background: #1b2937; border-color: #304150;
+  background: var(--surface-2); border-color: var(--line);
 }
 .server-control-center h3 { margin: 0 0 14px; font-size: 17px; }
 .server-control-center button:disabled { opacity: .5; cursor: not-allowed; }
 .server-control-center button:focus-visible, .server-control-center input:focus-visible,
 .server-control-center select:focus-visible, .server-control-center textarea:focus-visible,
-.server-control-center summary:focus-visible { outline: 2px solid #86d4e4; outline-offset: 2px; }
+.server-control-center summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .server-control-center fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-.server-action-form { padding: 18px; background: #15212d; border: 1px solid #304150; border-radius: 10px; }
+.server-action-form { padding: 18px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; }
 .server-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 18px 0; }
 .server-field { min-width: 0; }
 .server-field.wide { grid-column: 1 / -1; }
 .server-field label { display: block; margin-bottom: 7px; font-size: 13px; font-weight: 600; }
-.server-field label span { font-size: 11px; color: #afbfce; font-weight: 400; }
+.server-field label span { font-size: 11px; color: var(--text-2); font-weight: 400; }
 .server-field input:not([type="checkbox"]), .server-field select, .server-field textarea {
   display: block; width: 100%; min-width: 0; min-height: 42px; padding: 9px 10px; border-radius: 7px;
-  border: 1px solid #3b4d5e; background: #0e1822; color: #e0eaf3; font: inherit; font-size: 14px;
+  border: 1px solid var(--line-strong); background: var(--bg-input); color: var(--text); font: inherit; font-size: 14px;
 }
 .server-field .server-checkbox { display: flex; gap: 10px; align-items: center; min-height: 42px; }
-.server-checkbox input { accent-color: #45cde7; width: 17px; height: 17px; }
-.server-action-review { border-top: 1px solid #3b4d5e; margin-top: 12px; padding-top: 16px; }
+.server-checkbox input { accent-color: var(--accent); width: 17px; height: 17px; }
+.server-action-review { border-top: 1px solid var(--line-strong); margin-top: 12px; padding-top: 16px; }
 .server-action-review dl { margin: 14px 0; }
 .server-action-review dl > div { display: flex; gap: 16px; justify-content: space-between; padding: 6px 0; font-size: 13px; }
-.server-action-review dt { color: #afbfce; }
+.server-action-review dt { color: var(--text-2); }
 .server-action-review dd { margin: 0; overflow-wrap: anywhere; text-align: right; max-width: 65%; }
 .server-control-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-.server-control-current { min-width: 0; padding: 18px; border-left: 1px solid #304150; }
-.server-control-current p { color: #afbfce; font-size: 13px; overflow-wrap: anywhere; }
-.server-setting-row { padding: 14px 0; border-top: 1px solid #304150; font-size: 13px; }
+.server-control-current { min-width: 0; padding: 18px; border-left: 1px solid var(--line); }
+.server-control-current p { color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.server-setting-row { padding: 14px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .server-setting-row p { margin: 5px 0 9px; }
 .server-control-notice { background: #3a2e19; color: #f3d9a4; border: 1px solid #65512f; padding: 12px; border-radius: 8px; }
-.server-job-response { margin-top: 18px; border: 1px solid #405164; background: #162330; padding: 16px; border-radius: 10px; }
+.server-job-response { margin-top: 18px; border: 1px solid var(--line-strong); background: var(--surface-2); padding: 16px; border-radius: 10px; }
 .server-job-response p { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.server-bot-response { border-top: 1px solid #304150; padding-top: 12px; }
+.server-bot-response { border-top: 1px solid var(--line); padding-top: 12px; }
 .server-bot-response img { max-width: 100%; max-height: 220px; object-fit: contain; }
-.server-action-history { margin-top: 22px; padding-top: 16px; border-top: 1px solid #304150; }
+.server-action-history { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
 .server-action-history summary { cursor: pointer; }
 .server-action-history ul { list-style: none; padding: 0; }
-.server-action-history li { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-bottom: 1px solid #263849; }
-.server-action-history time { font-size: 11px; color: #afbfce; }
+.server-action-history li { display: flex; gap: 12px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+.server-action-history time { font-size: 11px; color: var(--text-2); }
 .server-control-main { min-width: 0; }
 .server-control-wide { grid-column: 2 / -1; }
 .server-oversight p { overflow-wrap: anywhere; font-size: 14px; }
 .server-oversight .server-control-buttons { margin-bottom: 16px; }
 .server-run-summary { display: flex; flex-wrap: wrap; gap: 20px; margin: 22px 0; }
-.server-run-summary dt, .server-oversight time { font-size: 12px; color: #afbfce; }
+.server-run-summary dt, .server-oversight time { font-size: 12px; color: var(--text-2); }
 .server-run-summary dd { margin: 7px 0 0; font-size: 14px; }
-.server-verification-row, .server-permission-issue, .server-history-entry { border-top: 1px solid #304150; padding: 18px 0; }
+.server-verification-row, .server-permission-issue, .server-history-entry { border-top: 1px solid var(--line); padding: 18px 0; }
 .server-verification-row > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
-.server-verification-state { font-size: 12px; border: 1px solid #405164; border-radius: 5px; padding: 2px 8px; }
+.server-verification-state { font-size: 12px; border: 1px solid var(--line-strong); border-radius: 5px; padding: 2px 8px; }
 .server-permission-issue h4, .server-history-entry h4 { margin: 0 0 9px; }
 .server-permission-issue { border-left: 3px solid #b99c60; padding-left: 14px; }
 .server-changes { margin: 16px 0; font-size: 13px; }
-.server-changes > div { display: grid; grid-template-columns: minmax(90px, .7fr) repeat(2, minmax(0, 1fr)); gap: 14px; padding: 10px 0; border-bottom: 1px solid #263849; }
+.server-changes > div { display: grid; grid-template-columns: minmax(90px, .7fr) repeat(2, minmax(0, 1fr)); gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .server-changes span, .server-changes strong { overflow-wrap: anywhere; min-width: 0; }
 .server-changes pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; font-size: 12px; }
-.server-change-heading { color: #afbfce; }
-.server-restore-preview { padding: 18px; margin: 20px 0; border: 1px solid #63808d; border-radius: 8px; background: #152632; }
+.server-change-heading { color: var(--text-2); }
+.server-restore-preview { padding: 18px; margin: 20px 0; border: 1px solid var(--accent-line); border-radius: 8px; background: var(--surface-2); }
 .server-member-filter { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 20px 0; }
 .server-member-filter label { font-size: 13px; }
-.server-member-filter input { flex: 1; min-width: 130px; padding: 10px; background: #0e1822; color: #e0eaf3; border: 1px solid #3b4d5e; border-radius: 6px; }
+.server-member-filter input { flex: 1; min-width: 130px; padding: 10px; background: var(--bg-input); color: var(--text); border: 1px solid var(--line-strong); border-radius: 6px; }
 @media (max-width: 1180px) {
   .server-control-workspace { grid-template-columns: 145px minmax(0, 1fr); }
-  .server-control-current { grid-column: 2; border-left: 0; border-top: 1px solid #304150; }
+  .server-control-current { grid-column: 2; border-left: 0; border-top: 1px solid var(--line); }
 }
 @media (max-width: 680px) {
   .server-control-wide { grid-column: 1; }
   .server-changes > div { grid-template-columns: minmax(0, 1fr); gap: 7px; }
   .server-changes .server-change-heading { display: none; }
-  .server-changes [role="cell"]::before { display: block; font-size: 11px; color: #afbfce; margin-bottom: 3px; }
+  .server-changes [role="cell"]::before { display: block; font-size: 11px; color: var(--text-2); margin-bottom: 3px; }
   .server-changes [role="cell"]:nth-child(2)::before { content: 'Before'; }
   .server-changes [role="cell"]:nth-child(3)::before { content: 'After'; }
   .server-control-head { flex-direction: column; align-items: start; }

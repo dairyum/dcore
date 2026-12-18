@@ -3,6 +3,8 @@ import asyncio
 import aiohttp
 import logging
 import random
+import math
+import re
 from datetime import datetime, timezone
 from discord.ext import tasks
 from .base import BaseDeposit
@@ -27,7 +29,7 @@ class WaxDeposit(BaseDeposit):
         loop = asyncio.get_event_loop()
         docs = await loop.run_in_executor(
             None,
-            lambda: list(self.wallets.find({"processed_deposits": {"$exists": True}}))
+            lambda: list(self.wallets.find({"processed_deposits": {"$exists": True}}, {"processed_deposits": 1}))
         )
         for doc in docs:
             self.processed_txs.update(set(doc.get("processed_deposits", [])))
@@ -48,7 +50,6 @@ class WaxDeposit(BaseDeposit):
                         
                         data = await resp.json()
                         actions = data.get("actions", [])
-                        loop = asyncio.get_event_loop()
                         
                         for act in actions:
                             trace = act.get("action_trace", {})
@@ -61,45 +62,40 @@ class WaxDeposit(BaseDeposit):
                             if data_act.get("to") != self.wax_account:
                                 continue
                             
-                            quantity = data_act.get("quantity", "")
-                            if " " not in quantity:
+                            tx_id = str(trace.get("trx_id") or "").lower()
+                            memo = str(data_act.get("memo") or "").strip().lower()
+                            if not memo or tx_id in self.processed_txs or not re.fullmatch(r"[a-f0-9]{64}", tx_id):
                                 continue
-                            
-                            amount_str, symbol = quantity.split()
-                            amount = float(amount_str)
-                            memo = data_act.get("memo", "").strip().lower()
-                            tx_id = trace.get("trx_id", "")
-                            
-                            if not tx_id or tx_id in self.processed_txs:
+                            match = re.fullmatch(r"(\d+(?:\.\d+)?) ([A-Z]{1,7})", str(data_act.get("quantity")))
+                            if not match:
                                 continue
-                            
-                            user_doc = await loop.run_in_executor(
-                                None,
-                                lambda: self.wallets.find_one({"wax_memo": memo})
-                            )
-                            
-                            if not user_doc:
+                            quantity, symbol = match.groups()
+                            amount = float(quantity)
+                            if not math.isfinite(amount) or amount <= 0:
                                 continue
-                            
-                            uid = user_doc["user_id"]
-                            
-                            # Acreditar
-                            await self.credit_balance(uid, symbol, amount)
-                            
-                            # Actualizar TXs procesadas
-                            await loop.run_in_executor(
-                                None,
-                                lambda: self.wallets.update_one(
-                                    {"user_id": uid},
-                                    {"$addToSet": {"processed_deposits": tx_id}}
-                                )
-                            )
+                            token_info = next((t for t in self.bot.tokens
+                                               if t.get("blockchain") == "wax" and t.get("symbol") == symbol
+                                               and action.get("account") and action["account"] == (
+                                                   t.get("contract") or t.get("contract_address")
+                                                   or ("eosio.token" if symbol == "WAX" else None))), None)
+                            if not token_info:
+                                continue
+                            owners = await asyncio.to_thread(
+                                lambda: list(self.wallets.find({"wax_memo": memo}, {"user_id": 1}).limit(2)))
+                            if len(owners) != 1:
+                                if owners:
+                                    log.error("Ambiguous WAX deposit memo, review transaction %s", tx_id)
+                                continue
+                            uid = owners[0]["user_id"]
+                            reference = await self.credit_transfer(
+                                "wax", uid, symbol, amount, tx_id, marker="processed_deposits",
+                                owner={"_id": owners[0]["_id"], "wax_memo": memo})
                             self.processed_txs.add(tx_id)
-                            
-                            # Notificar
-                            token_info = {"symbol": symbol, "precision": 8}
+                            if not reference:
+                                continue
+
                             extra = f"Network: **WAX**\nTX: [View on Waxblock](https://waxblock.io/transaction/{tx_id})"
-                            await self.notify_user(uid, symbol, amount, token_info, extra, tx_id=tx_id)
+                            await self.notify_user(uid, symbol, amount, token_info, extra, tx_id=tx_id, reference=reference)
                             
                             # Log
                             await self.log_deposit(uid, symbol, amount, tx_id, self.wax_account)

@@ -65,7 +65,10 @@ class TonDeposit(BaseDeposit):
             try:
                 log.info(f"TON DEPOSIT CONFIRMED: +{amount_ton:.4f} TON -> User {user_id} | Memo: {memo}")
 
-                await self.credit_balance(user_id, "TON", amount_ton)
+                reference = await self.credit_transfer("ton", user_id, "TON", amount_ton, tx_hash)
+                self.processed_txs.add(tx_hash)
+                if not reference:
+                    continue
 
                 token_info = {"symbol": "TON", "precision": 4}
                 extra = (
@@ -73,20 +76,9 @@ class TonDeposit(BaseDeposit):
                     f"Memo: `{memo}`\n"
                     f"[View on Tonviewer](https://tonviewer.com/transaction/{tx_hash})"
                 )
-                await self.notify_user(user_id, "TON", amount_ton, token_info, extra, tx_id=tx_hash)
+                await self.notify_user(user_id, "TON", amount_ton, token_info, extra, tx_id=tx_hash, reference=reference)
                 await self.log_deposit(user_id, "TON", amount_ton, tx_hash, hot_address)
 
-                self.processed_txs.add(tx_hash)
-                await loop.run_in_executor(
-                    None,
-                    lambda: self.sync_col.insert_one({
-                        "type": "ton_tx",
-                        "txid": tx_hash,
-                        "user_id": user_id,
-                        "amount": amount_ton,
-                        "timestamp": datetime.now(timezone.utc).isoformat()
-                    })
-                )
             except Exception as e:
                 log.error(f"Error processing TON tx {tx_hash}: {e}")
 

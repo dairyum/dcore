@@ -41,7 +41,7 @@ const chartOpts = {
 }
 
 export default function Mining() {
-  const { data, loading } = useApiMining()
+  const { data, loading, error, refetch } = useApiMining()
   const LEVEL_RANKS = data?.level_ranks || []
   const UPGRADE_DEFS = data?.upgrade_defs || {}
   const MS = data ? {
@@ -58,21 +58,20 @@ export default function Mining() {
     configs: data.configs || [],
   } : null
 
+  if (error && !MS) return <div className="panel" role="status">Mining data unavailable. <button className="orbit-secondary" onClick={refetch}>Retry</button></div>
   if (loading || !MS) return <div className="panel" style={{ textAlign: 'center', padding: 60, color: 'var(--text-dim)' }}>Loading mining data...</div>
 
-  const rankColors = { Novice: '#6b82a6', Miner: '#00d4ff', Veteran: '#00ff88', Elite: '#ffd700', Legend: '#ff00aa' }
+  const rankColors = { Novice: '#6b82a6', Miner: '#ffa565', Veteran: '#8acaab', Elite: '#e7bd88', Legend: '#cf9d95' }
   const rankLabels = LEVEL_RANKS.map(r => r.name)
   const rankData = LEVEL_RANKS.map(r => MS.rankCounts[r.name] || 0)
   const rankBg = LEVEL_RANKS.map(r => rankColors[r.name])
 
   return (
     <>
-      <div className="section-header" style={{ marginTop: 12 }}>
-        <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-hammer"></i></div>
-        <div className="section-title">MINING DASHBOARD</div>
-        <div className="section-desc">DEEP STATS</div>
-      </div>
-
+      <section className="orbit-collection">
+        <div><h1>Mining dashboard</h1><p>Track block production, miner activity and equipment upgrades.</p></div>
+        <span className="orbit-tool" aria-hidden="true" style={{ backgroundPosition: '100% 0%' }}/>
+      </section>
       <div className="stats-row" style={{ gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))' }}>
         {[
           { v: MS.totalBlocks, l: 'Total Blocks', c: 'gold', i: 'fas fa-cube' },
@@ -92,18 +91,18 @@ export default function Mining() {
       <div className="grid-2">
         <div className="panel">
           <div className="panel-title"><i className="fas fa-chart-line"></i> ACTIVE MINERS — 30 DAYS</div>
-          <div style={{ height: 280 }}><Line data={{ labels: MS.minersDaily.map(d => String(d.date ?? '').slice(5)), datasets: [{ label: 'Active Miners', data: MS.minersDaily.map(d => Number(d.count || 0)), borderColor: '#00ff88', backgroundColor: '#00ff8815', fill: true, tension: 0.4, pointRadius: 3, pointBackgroundColor: '#00ff88', pointBorderColor: '#0a0a0b', pointBorderWidth: 2 }] }} options={chartOpts} /></div>
+          <div style={{ height: 280 }}><Line data={{ labels: MS.minersDaily.map(d => String(d.date ?? '').slice(5)), datasets: [{ label: 'Active Miners', data: MS.minersDaily.map(d => Number(d.count || 0)), borderColor: '#8acaab', backgroundColor: '#8acaab15', fill: true, tension: 0.4, pointRadius: 3, pointBackgroundColor: '#8acaab', pointBorderColor: '#0a0a0b', pointBorderWidth: 2 }] }} options={chartOpts} /></div>
         </div>
         <div className="panel">
           <div className="panel-title"><i className="fas fa-hammer"></i> /MINE USAGE — 30 DAYS</div>
-          <div style={{ height: 280 }}><Bar data={{ labels: MS.mineUsageDaily.map(d => String(d.date ?? '').slice(5)), datasets: [{ label: '/mine Calls', data: MS.mineUsageDaily.map(d => Number(d.count || 0)), backgroundColor: '#ffd70030', borderColor: '#ffd700', borderWidth: 1, borderRadius: 4 }] }} options={chartOpts} /></div>
+          <div style={{ height: 280 }}><Bar data={{ labels: MS.mineUsageDaily.map(d => String(d.date ?? '').slice(5)), datasets: [{ label: '/mine Calls', data: MS.mineUsageDaily.map(d => Number(d.count || 0)), backgroundColor: '#e7bd8830', borderColor: '#e7bd88', borderWidth: 1, borderRadius: 4 }] }} options={chartOpts} /></div>
         </div>
       </div>
 
       <div className="grid-2">
         <div className="panel">
           <div className="panel-title"><i className="fas fa-medal"></i> RANK DISTRIBUTION</div>
-          <div style={{ height: 280 }}><Doughnut data={{ labels: rankLabels, datasets: [{ data: rankData, backgroundColor: rankBg, borderColor: '#0a0a0b', borderWidth: 2, hoverBorderColor: '#6ee7f0' }] }} options={{ responsive: true, maintainAspectRatio: false, cutout: '65%', plugins: { legend: { position: 'right', labels: { usePointStyle: true, padding: 12, color: '#a2a2ac', font: { family: "'JetBrains Mono', monospace", size: 10 } } }, tooltip: { backgroundColor: '#121215ee', borderColor: 'rgba(255, 255, 255, 0.12)', borderWidth: 1, padding: 12, cornerRadius: 8, titleColor: '#f4f4f2', bodyColor: '#a2a2ac' } } }} /></div>
+          <div style={{ height: 280 }}><Doughnut data={{ labels: rankLabels, datasets: [{ data: rankData, backgroundColor: rankBg, borderColor: '#0a0a0b', borderWidth: 2, hoverBorderColor: '#ffa565' }] }} options={{ responsive: true, maintainAspectRatio: false, cutout: '65%', plugins: { legend: { position: 'right', labels: { usePointStyle: true, padding: 12, color: '#a2a2ac', font: { family: "'JetBrains Mono', monospace", size: 10 } } }, tooltip: { backgroundColor: '#121215ee', borderColor: 'rgba(255, 255, 255, 0.12)', borderWidth: 1, padding: 12, cornerRadius: 8, titleColor: '#f4f4f2', bodyColor: '#a2a2ac' } } }} /></div>
         </div>
         <div className="panel">
           <div className="panel-title"><i className="fas fa-trophy"></i> TOP MINERS</div>
@@ -124,7 +123,7 @@ export default function Mining() {
 
       <section style={{ marginTop: 24 }}>
         <div className="section-header">
-          <div className="section-icon" style={{ background: '#a855f715', color: 'var(--purple)' }}><i className="fas fa-arrow-up"></i></div>
+          <div className="section-icon" style={{ background: '#bfb0a415', color: 'var(--purple)' }}><i className="fas fa-arrow-up"></i></div>
           <div className="section-title">UPGRADE DISTRIBUTION</div>
           <div className="section-desc">ALL MINERS</div>
         </div>
@@ -175,7 +174,7 @@ export default function Mining() {
 
       <section style={{ marginTop: 32 }}>
         <div className="section-header">
-          <div className="section-icon" style={{ background: '#00ff8812', color: 'var(--emerald)' }}><i className="fas fa-fire"></i></div>
+          <div className="section-icon" style={{ background: '#8acaab12', color: 'var(--emerald)' }}><i className="fas fa-fire"></i></div>
           <div className="section-title">STREAK TIERS</div>
           <div className="section-desc">XP BONUSES</div>
         </div>

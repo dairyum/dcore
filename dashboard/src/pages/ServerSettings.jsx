@@ -1,3 +1,4 @@
+import { SatelliteHero } from '../components/LunarEffects'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { useAuth } from '../hooks/AuthContext'
 import ServerControlCenter from '../components/ServerControlCenter'
@@ -210,20 +211,19 @@ export default function ServerSettings() {
 
   if (!authenticated) {
     return (
-      <div className="page-hero">
-        <h1 className="page-title">SERVER SETTINGS</h1>
-        <p className="page-subtitle">Log in with Discord to configure servers where you're an admin.</p>
-        <button onClick={login} className="btn-login-discord" style={{ marginTop: 16 }}>
-          <i className="fab fa-discord"></i> Login
-        </button>
-      </div>
+      <SatelliteHero>
+        <small>COMMUNITY</small>
+        <h1>Server settings</h1>
+        <p>Sign in to select a server, set up moderation and manage your community.</p>
+        <button onClick={login} className="orbit-primary">Sign in with Discord →</button>
+      </SatelliteHero>
     )
   }
 
   return (
     <>
       <div className="page-hero">
-        <h1 className="page-title">SERVER SETTINGS</h1>
+        <h1 className="page-title">Server settings</h1>
         <p className="page-subtitle">Manage DCORE for your community. Choose a server to configure features, review changes and publish bot panels.</p>
       </div>
 

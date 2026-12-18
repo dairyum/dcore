@@ -1,3 +1,4 @@
+from typing import Literal
 # cogs/welcome.py - Per-server welcome messages for new members. Config is
 # stored in the shared `welcome_config` collection so both this cog and the
 # dashboard's self-service "Server Settings" page (any manage_guild admin,
@@ -24,6 +25,32 @@ def _fill_placeholders(text: str, member: discord.Member) -> str:
     )
 
 
+def personalized(cfg, member, preferences):
+    language = preferences.get("language") or str(getattr(member.guild, "preferred_locale", "en"))[:2]
+    spanish = language == "es"
+    interests = {
+        "mining": ("Explora la minería con /minedash.", "Explore mining with /minedash."),
+        "nft": ("Descubre colecciones en /nft market.", "Discover collections with /nft market."),
+        "wallet": ("Consulta tus fondos con /balance.", "Check your funds with /balance."),
+        "community": ("Consulta las actividades con /agenda.", "Find community events with /agenda."),
+    }
+    profiles = {
+        "new": ("¿Primera vez? Empieza con /help.", "New here? Start with /help."),
+        "creator": ("Como creador, explora /nft store browse.", "As a creator, explore /nft store browse."),
+        "collector": ("Consulta tu vitrina en /nft profile.", "See your showcase with /nft profile."),
+        "returning": ("¡Qué bueno tenerte de vuelta!", "Glad to have you back!"),
+    }
+    i = 0 if spanish else 1
+    intro = cfg.get("message_" + language) or cfg.get("message") or (
+        "¡Bienvenido a **{server}**, {mention}! Eres el miembro #{membercount}." if spanish else DEFAULT_MESSAGE)
+    interest = interests[preferences.get("interest", "community")][i]
+    profile = profiles[preferences.get("profile", "new")][i]
+    extra = [text for key, text in (("{profile}", profile), ("{interest}", interest)) if key not in intro]
+    body = intro.replace("{profile}", profile).replace("{interest}", interest)
+    hint = "Personaliza tu saludo con /welcome preferences." if spanish else "Tailor your greeting with /welcome preferences."
+    return "\n".join([body, *extra, hint]), ("Bienvenido a" if spanish else "Welcome to")
+
+
 class Welcome(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -33,10 +60,16 @@ class Welcome(commands.Cog):
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, lambda: self.config_col.find_one({"guild_id": str(guild_id)}))
 
-    def _build_embed(self, cfg: dict, member: discord.Member) -> discord.Embed:
-        message = _fill_placeholders(cfg.get("message") or DEFAULT_MESSAGE, member)
+    async def _greeting(self, cfg, member):
+        prefs = await asyncio.to_thread(self.bot.db["welcome_preferences"].find_one,
+                                        {"_id": f"{member.guild.id}:{member.id}"})
+        return self._build_embed(cfg, member, prefs)
+
+    def _build_embed(self, cfg: dict, member: discord.Member, prefs=None) -> discord.Embed:
+        template, heading = personalized(cfg, member, prefs or {})
+        message = _fill_placeholders(template, member)[:4096]
         embed = discord.Embed(description=message, color=EMBED_COLOR, timestamp=datetime.now(timezone.utc))
-        embed.set_author(name=f"Welcome to {member.guild.name}!", icon_url=member.guild.icon.url if member.guild.icon else None)
+        embed.set_author(name=f"{heading} {member.guild.name}!", icon_url=member.guild.icon.url if member.guild.icon else None)
         embed.set_thumbnail(url=member.display_avatar.url)
         image_url = cfg.get("image_url")
         if image_url:
@@ -55,8 +88,8 @@ class Welcome(commands.Cog):
         if not channel:
             return
         try:
-            embed = self._build_embed(cfg, member)
-            await channel.send(embed=embed)
+            embed = await self._greeting(cfg, member)
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
         except Exception as e:
             log.warning(f"Welcome message failed in guild {member.guild.id}: {e}")
 
@@ -137,6 +170,35 @@ class Welcome(commands.Cog):
         )
         await ctx.send(f"{'✅ Enabled' if new_state else '⏸️ Disabled'} welcome messages.", ephemeral=True)
 
+    @welcome_group.command(name="preferences", description="Personalize future public welcomes and see your private greeting now")
+    @commands.guild_only()
+    async def preferences(self, ctx, language: Literal["es", "en"] = None,
+                          interest: Literal["mining", "nft", "wallet", "community"] = None,
+                          profile: Literal["new", "returning", "creator", "collector"] = None, clear: bool = False):
+        if not ctx.interaction:
+            return await ctx.send("Use /welcome preferences privately.")
+        await ctx.defer(ephemeral=True)
+        col = self.bot.db["welcome_preferences"]
+        key = {"_id": f"{ctx.guild.id}:{ctx.author.id}"}
+        values = {k: v for k, v in dict(language=language, interest=interest, profile=profile).items() if v}
+        if clear:
+            await asyncio.to_thread(col.delete_one, key)
+        elif values:
+            await asyncio.to_thread(col.update_one, key, {"$set": values}, upsert=True)
+        cfg = await self._get_config(ctx.guild.id) or {}
+        await ctx.send("Preview for future public welcomes · clear:True removes preferences.",
+                       embed=await self._greeting(cfg, ctx.author), ephemeral=True)
+
+    @welcome_group.command(name="translation", description="Set the server greeting for a language. Omit message to reset.")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    async def translation(self, ctx, language: Literal["es", "en"], *, message: str = None):
+        if message and len(message) > 1500:
+            return await ctx.send("Maximum 1500 characters.", ephemeral=True)
+        await asyncio.to_thread(self.config_col.update_one, {"guild_id": str(ctx.guild.id)},
+                                {"$set": {"message_" + language: message}}, upsert=True)
+        await ctx.send("Language template updated. Preview with /welcome test.", ephemeral=True)
+
     @welcome_group.command(name="test", description="Preview the current welcome message")
     @commands.guild_only()
     async def welcome_test(self, ctx: commands.Context):
@@ -144,7 +206,7 @@ class Welcome(commands.Cog):
         if not cfg or not cfg.get("channel_id"):
             await ctx.send("❌ Run `/welcome setup` first.", ephemeral=True)
             return
-        embed = self._build_embed(cfg, ctx.author)
+        embed = await self._greeting(cfg, ctx.author)
         await ctx.send(content="-# Preview — this is what new members will see:", embed=embed, ephemeral=True)
 
     async def cog_command_error(self, ctx: commands.Context, error):

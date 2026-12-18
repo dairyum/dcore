@@ -512,7 +512,12 @@ class Deposit(commands.Cog):
         self.check_all_deposits.start()
         self.sweep_loop.start()
 
-        bot.loop.create_task(self.load_all_metadata())
+        self._metadata_task = bot.loop.create_task(self.load_all_metadata())
+
+    def cog_unload(self):
+        self.check_all_deposits.cancel()
+        self.sweep_loop.cancel()
+        self._metadata_task.cancel()
 
     async def load_all_metadata(self):
         """Carga metadata de todos los handlers"""
@@ -589,7 +594,7 @@ class Deposit(commands.Cog):
 
     @check_all_deposits.before_loop
     async def before_check_all_deposits(self):
-        await self.bot.wait_until_ready()
+        await self._metadata_task
 
     @tasks.loop(minutes=10)
     async def sweep_loop(self):

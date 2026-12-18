@@ -182,6 +182,8 @@ class RoleMenu(commands.Cog):
             desc += '\nChoose only one role from this menu.'
         if doc.get('required_role'):
             desc += f"\nRequires <@&{doc['required_role']}>."
+        if doc.get("menu_number"):
+            desc += f"\nReview permissions first with /rolemenu preview menu_number:{doc['menu_number']}."
         embed = discord.Embed(title=doc.get("title", "Role Menu"), description=desc, color=EMBED_COLOR)
         embed.set_footer(text=FOOTER_TEXT)
         return embed
@@ -294,6 +296,35 @@ class RoleMenu(commands.Cog):
             ),
             color=EMBED_COLOR
         )
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @rolemenu_group.command(name="preview", description="Review role permissions, prerequisites and approval before joining")
+    @commands.guild_only()
+    async def preview(self, ctx, menu_number: int, page: int = 1):
+        doc = await self._get_menu(ctx.guild.id, menu_number)
+        channel = ctx.guild.get_channel(int(doc.get("channel_id") or 0)) if doc else None
+        if not doc or not doc.get("posted") or not channel or not channel.permissions_for(ctx.author).view_channel:
+            return await ctx.send("No accessible posted menu.", ephemeral=True)
+        roles = doc.get("roles", [])
+        pages = max(1, (len(roles)+3)//4)
+        if not 1 <= page <= pages:
+            return await ctx.send(f"Choose a page from 1 to {pages}.", ephemeral=True)
+        required = doc.get("required_role")
+        held = {str(role.id) for role in ctx.author.roles}
+        rules = ["Exclusive selection" if doc.get("exclusive") else "Multiple selections",
+                 "Staff approval required" if (doc.get("approval") or {}).get("enabled") else "No approval required"]
+        if required:
+            rules.append(f"Requires <@&{required}> · " + ("met" if str(required) in held else "missing"))
+        embed = discord.Embed(title=doc["title"], description="\n".join(rules), color=EMBED_COLOR)
+        for entry in roles[(page-1)*4:page*4]:
+            role = ctx.guild.get_role(int(entry["role_id"]))
+            if not role:
+                embed.add_field(name="Deleted role", value="Unavailable")
+                continue
+            flags = [key.replace("_", " ") for key, enabled in role.permissions if enabled]
+            state = self._is_assignable(ctx.guild, role) or ("Already held" if str(role.id) in held else "Assignable under menu rules")
+            embed.add_field(name=role.name, value=(state + "\n" + (", ".join(flags) or "No base permissions"))[:1024], inline=False)
+        embed.set_footer(text=f"Page {page}/{pages} · Base permissions only. Channel overrides can change access.")
         await ctx.send(embed=embed, ephemeral=True)
 
     @rolemenu_group.command(name="create", description="Create a new self-assignable role menu (admin)")

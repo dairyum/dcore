@@ -158,18 +158,18 @@ class TipSystem(commands.Cog):
         if amount is None and usd is None:
             await reply("❌ **Error**: Invalid amount. Use a number like `10` or a dollar value like `$5`.")
             return None, None
-        if usd is None:
-            return amount, None
-
-        if usd < MIN_USD_TIP:
+        if usd is not None and usd < MIN_USD_TIP:
             await reply(f"❌ **Error**: Dollar tips must be at least ${MIN_USD_TIP:.2f}.")
             return None, None
 
         symbol = token.upper()
         token_info = next((t for t in self.tokens if t.get('symbol', '').upper() == symbol), None)
-        if token_info is None:
+        if token_info is None or not re.fullmatch(r'[A-Z0-9]{1,12}', symbol):
             await reply(f"❌ **Error**: `{symbol}` is not supported. Use /supported to see available tokens.")
             return None, None
+
+        if usd is None:
+            return amount, None
 
         try:
             price = await get_token_price(token_info)
@@ -231,7 +231,13 @@ class TipSystem(commands.Cog):
     async def _resolve_recipients(self, ctx, recipient: str):
         """Resolve recipient string to list of Members. Supports @user, @role, 'active', 'voice', 'random', 'online', 'boosters'."""
         recipients = []
-        r = recipient.lower()
+        recipient = recipient.strip()
+        if recipient.startswith("**") and recipient.endswith("**"):
+            recipient = recipient[2:-2].strip()
+        r = recipient.casefold()
+
+        if ctx.guild is None and r in {"voice", "random", "online", "boosters"}:
+            return []
 
         if r == "active":
             now = datetime.now(timezone.utc)
@@ -279,21 +285,27 @@ class TipSystem(commands.Cog):
                     recipients.append(m)
             return list(set(recipients))
 
-        user_ids = re.findall(r'<@!?(\d+)>', recipient)
+        user_ids = re.findall(r'<@!?(\d{15,20})>', recipient)
+        if re.fullmatch(r'\d{15,20}', recipient):
+            user_ids = [recipient]
         role_ids = re.findall(r'<@&(\d+)>', recipient)
 
         if user_ids:
-            for uid in user_ids:
-                member = ctx.guild.get_member(int(uid))
-                if not member:
+            for uid in dict.fromkeys(user_ids):
+                member_id = int(uid)
+                if member_id == ctx.author.id:
+                    continue
+                directory = ctx.guild or self.bot
+                member = ctx.guild.get_member(member_id) if ctx.guild else self.bot.get_user(member_id)
+                if member is None:
+                    fetch = directory.fetch_member if ctx.guild else directory.fetch_user
                     try:
-                        member = await ctx.guild.fetch_member(int(uid))
-                    except:
-                        pass
-                if member:
-                    recipients.append(member)
+                        member = await asyncio.wait_for(fetch(member_id), timeout=3)
+                    except (discord.HTTPException, TimeoutError):
+                        continue
+                recipients.append(member)
 
-        elif role_ids:
+        elif role_ids and ctx.guild:
             try:
                 await asyncio.wait_for(ctx.guild.chunk(), timeout=3.0)
             except asyncio.TimeoutError:
@@ -304,18 +316,39 @@ class TipSystem(commands.Cog):
                 if role:
                     recipients.extend([m for m in ctx.guild.members if role in m.roles])
 
-        if not recipients:
-            try:
-                member = await commands.MemberConverter().convert(ctx, recipient)
-                recipients.append(member)
-            except:
+        elif not role_ids and ctx.guild:
+            name = recipient.removeprefix("@").strip()
+            if not name or name.startswith("<"):
+                return []
+            matches = self._members_named(ctx.guild.members, name)
+            if len(matches) <= 1 and not ctx.guild.chunked:
+                query = name.split("#", 1)[0] or name
+                try:
+                    members = await asyncio.wait_for(ctx.guild.query_members(query=query, limit=100), timeout=3)
+                except (discord.DiscordException, TimeoutError):
+                    return []
+                matches.update(self._members_named(members, name))
+            if len(matches) > 1:
+                return []
+            if matches:
+                recipients.extend(matches.values())
+            elif not recipient.startswith("@"):
                 try:
                     role = await commands.RoleConverter().convert(ctx, recipient)
-                    recipients.extend([m for m in ctx.guild.members if role in m.roles])
-                except:
-                    pass
+                except commands.BadArgument:
+                    return []
+                recipients.extend(m for m in ctx.guild.members if role in m.roles)
 
-        return list(set([m for m in recipients if m.id != ctx.author.id]))
+        return list({m.id: m for m in recipients if m.id != ctx.author.id and not m.bot}.values())
+
+    @staticmethod
+    def _members_named(members, name):
+        name = name.casefold()
+        return {
+            member.id: member for member in members
+            if any(value and value.casefold() == name for value in
+                   (member.name, member.display_name, member.global_name, str(member)))
+        }
 
     async def send_log_message(self, sender, recipients, per_recipient_amount, token, total_amount, message=None, is_anon=False):
         try:
@@ -429,11 +462,12 @@ class TipSystem(commands.Cog):
         token="Token symbol",
         message="Personal message (optional)"
     )
-    async def tip(self, ctx, recipient: str = None,
+    # Prefix parsing stops at the first keyword-only argument (the message).
+    # The remaining member pickers are named slash options only.
+    async def tip(self, ctx, recipient: str = None, amount: str = None,
+                  token: str = None, *, message: str = None,
                   user2: discord.Member = None, user3: discord.Member = None,
-                  user4: discord.Member = None, user5: discord.Member = None,
-                  amount: str = None, token: str = None,
-                  message: str = None):
+                  user4: discord.Member = None, user5: discord.Member = None):
         await self._execute_tip(ctx, recipient, user2, user3, user4, user5, amount, token, message)
 
     @commands.hybrid_command(name='gift', description='Send tokens as a gift with a personal card')
@@ -489,13 +523,13 @@ class TipSystem(commands.Cog):
                 value=(
                     "• `/tip @user 10 WAX`\n"
                     "• `/tip @user $5 BAN` — Tip a dollar value at the current price\n"
-                    "• `/tip @role 100 DTEM`\n"
-                    "• `/tip active 5 WAX` — Active chatters\n"
+                    "• `/tip @role 100 NOVO`\n"
+                    "• `.tip active 5 NOVO` — Split 5 NOVO among active chatters\n"
                     "• `/tip voice 10 WAX` — Users in voice channels\n"
                     "• `/tip random 5 WAX` — 1 random member\n"
                     "• `/tip online 10 WAX` — All online members\n"
-                    "• `/tip boosters 20 DTEM` — Server boosters\n"
-                    "• `/tip @a 30 DTEM user2:@b user3:@c` — Split between exactly those users\n"
+                    "• `/tip boosters 20 NOVO` — Server boosters\n"
+                    "• `/tip @a 30 NOVO user2:@b user3:@c` — Split between exactly those users\n"
                     "• `/tipa @user 10 WAX` — Anonymous tip"
                 ),
                 inline=False
@@ -537,7 +571,7 @@ class TipSystem(commands.Cog):
 
         # Extra explicit recipients (native Discord member pickers) — lets a
         # single /tip split between several specific people in one call,
-        # e.g. /tip @a 30 DTEM user2:@b user3:@c, on top of the existing
+        # e.g. /tip @a 30 NOVO user2:@b user3:@c, on top of the existing
         # role/keyword targeting above.
         seen_ids = {m.id for m in recipients}
         for m in (user2, user3, user4, user5):
@@ -546,7 +580,7 @@ class TipSystem(commands.Cog):
                 seen_ids.add(m.id)
 
         if not recipients:
-            await ctx.send("❌ **Error**: No valid recipients found.", ephemeral=True)
+            await ctx.send("❌ **Error**: No valid recipients found. Select the user from Discord's @mention menu or use their user ID.", ephemeral=True)
             return
 
         if usd_quote and not await self._confirm_usd_tip(ctx, amount, token, usd_quote, recipients):
@@ -677,11 +711,10 @@ class TipSystem(commands.Cog):
         token="Token symbol",
         message="Anonymous message (optional)"
     )
-    async def tipa(self, ctx, recipient: str = None,
+    async def tipa(self, ctx, recipient: str = None, amount: str = None,
+                   token: str = None, *, message: str = None,
                    user2: discord.Member = None, user3: discord.Member = None,
-                   user4: discord.Member = None, user5: discord.Member = None,
-                   amount: str = None, token: str = None,
-                   message: str = None):
+                   user4: discord.Member = None, user5: discord.Member = None):
         if ctx.interaction:
             await ctx.interaction.response.defer(ephemeral=True)
         else:
@@ -708,13 +741,13 @@ class TipSystem(commands.Cog):
                 value=(
                     "• `/tipa @user 10 WAX`\n"
                     "• `/tipa @user $5 BAN` — Tip a dollar value at the current price\n"
-                    "• `/tipa @role 100 DTEM`\n"
+                    "• `/tipa @role 100 NOVO`\n"
                     "• `/tipa active 5 WAX` — Active chatters\n"
                     "• `/tipa voice 10 WAX` — Users in voice channels\n"
                     "• `/tipa random 5 WAX` — 1 random member\n"
                     "• `/tipa online 10 WAX` — All online members\n"
-                    "• `/tipa boosters 20 DTEM` — Server boosters\n"
-                    "• `/tipa @a 30 DTEM user2:@b user3:@c` — Split between exactly those users"
+                    "• `/tipa boosters 20 NOVO` — Server boosters\n"
+                    "• `/tipa @a 30 NOVO user2:@b user3:@c` — Split between exactly those users"
                 ),
                 inline=False
             )
@@ -748,7 +781,7 @@ class TipSystem(commands.Cog):
                 seen_ids.add(m.id)
 
         if not recipients:
-            await self._anon_reply(ctx, "❌ **Error**: No valid recipients found.")
+            await self._anon_reply(ctx, "❌ **Error**: No valid recipients found. Select the user from Discord's @mention menu or use their user ID.")
             return
 
         if usd_quote and not await self._confirm_usd_tip(ctx, amount, token, usd_quote, recipients, private=True):

@@ -1,5 +1,9 @@
 # cogs/floor.py - DTEMPEST Bot | WAX NFT Collection Floor Price
 import discord
+import asyncio
+from datetime import datetime, timezone
+from pymongo.errors import PyMongoError
+from tools.nft_marketplace import graph
 from discord.ext import commands
 from discord import app_commands
 import aiohttp
@@ -10,7 +14,8 @@ import re
 from decimal import Decimal, InvalidOperation
 
 from tools.embeds import NFT_COLOR, error_embed
-from tools.provider_access import interactive_reads, provider_request
+from tools.provider_access import interactive_reads, ProviderUnavailable
+from tools.wax_reads import AtomicMirrors
 
 log = logging.getLogger("floor")
 
@@ -19,6 +24,7 @@ ssl_context = ssl.create_default_context(cafile=certifi.where())
 # Public AtomicAssets/AtomicMarket API mirrors, tried in order until one responds.
 ATOMIC_API_HOSTS = [
     "https://wax.api.atomicassets.io",
+    "https://wax-atomic-api.eosphere.io",
     "https://aa.neftyblocks.com",
     "https://aa-api-wax-mainnet-1.eu.aws.pink.gg",
 ]
@@ -67,41 +73,78 @@ class Floor(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
+        self.mirrors = AtomicMirrors()
+
     async def _get_json(self, path, params):
-        missing = 0
-        for host in ATOMIC_API_HOSTS:
-            url = f"{host}{path}"
+        async with aiohttp.ClientSession() as session:
             try:
-                async with aiohttp.ClientSession() as session:
-                    async with provider_request(
-                        session, 'get', url, params=params, ssl=ssl_context,
-                        timeout=aiohttp.ClientTimeout(total=8)
-                    ) as resp:
-                        if resp.status == 404:
-                            missing += 1
-                        if resp.status != 200:
-                            continue
-                        data = await resp.json()
-                        if data.get("success") and "data" in data:
-                            return data
-            except Exception as e:
-                log.warning(f"AtomicAssets API host {host} failed: {e}")
-                continue
-        if missing == len(ATOMIC_API_HOSTS):
-            return None
-        raise RuntimeError("AtomicAssets API unavailable")
+                return await self.mirrors.read(session, ATOMIC_API_HOSTS, path, params, ssl=ssl_context)
+            except ProviderUnavailable as exc:
+                raise RuntimeError("AtomicAssets API unavailable") from exc
+
+    def history(self, collection, token, price):
+        col = self.bot.db["nft_floor_samples"]
+        day = datetime.now(timezone.utc).date().isoformat()
+        key = f"{collection}:{token}"
+        col.update_one({"_id": f"{key}:{day}"}, {"$set": {"market": key, "day": day, "floor": str(price)}}, upsert=True)
+        samples = list(col.find({"market": key}).sort("day", -1).limit(30))[::-1]
+        if len(samples) < 2:
+            return "First observation · revisit on another UTC day"
+        values = [Decimal(r["floor"]) for r in samples]
+        change = f"{(values[-1]/values[0] - 1):+.1%}" if values[0] else "n/a"
+        return f"{samples[0]['day']} → {day} · {change}\n" + chr(96) + graph(values) + chr(96)
+
+    async def trend(self, collection, token, price):
+        try:
+            return await asyncio.to_thread(self.history, collection, token, price)
+        except PyMongoError:
+            log.exception("Floor history unavailable")
+            return "Price history unavailable"
+
+    async def depth(self, collection, token):
+        try:
+            with interactive_reads():
+                data = await self._get_json("/atomicmarket/v2/sales", {
+                    "collection_name": collection, "state": 1, "sort": "price", "order": "asc",
+                    "limit": DEPTH_SCAN_LIMIT, "symbol": token, "min_assets": 1, "max_assets": 1,
+                })
+        except RuntimeError:
+            data = None
+        if not data or not isinstance(data.get("data"), list):
+            raise RuntimeError("Market unavailable")
+        return listing_depth(data["data"], token)
+
+    async def compare(self, ctx, names, token):
+        async def read(name):
+            try:
+                depth = await self.depth(name, token)
+            except RuntimeError:
+                return name, None, "Market unavailable"
+            if not depth:
+                return name, None, "No single-asset listings in this currency"
+            floor = depth[0][0]
+            return name, floor, await self.trend(name, token, floor)
+
+        rows = await asyncio.gather(*(read(name) for name in names))
+        embed = discord.Embed(title=f"Collection floors · {token}", color=NFT_COLOR)
+        for name, price, history in sorted(rows, key=lambda r: (r[1] is None, r[1] or 0)):
+            label = name if price is None else f"{name} · {format_market_amount(price)} {token}"
+            embed.add_field(name=label, value=history, inline=False)
+        embed.set_footer(text="AtomicMarket · Last observed floor on up to 30 sampled UTC days per collection")
+        await ctx.send(embed=embed)
 
     @commands.hybrid_command(
         name="floor",
         description="Check the floor price of a WAX NFT collection"
     )
-    @app_commands.describe(collection="WAX collection name, such as novopangeaio",
+    @app_commands.describe(collection="One to five comma-separated WAX collection names",
                            token="Listing currency, such as WAX (default)")
     async def floor(self, ctx: commands.Context, collection: str, token: str = "WAX"):
         collection = collection.strip().lower()
         token = token.strip().upper()
 
-        if not COLLECTION_NAME_RE.fullmatch(collection):
+        names = list(dict.fromkeys(part.strip() for part in collection.split(",")))
+        if len(names) > 5 or not all(COLLECTION_NAME_RE.fullmatch(name) for name in names):
             await ctx.send(embed=error_embed(
                 "Invalid Collection Name",
                 "WAX collection names are 1–12 characters using lowercase letters, digits `1–5`, or periods."
@@ -112,6 +155,9 @@ class Floor(commands.Cog):
             return
 
         await ctx.defer()
+        if len(names) > 1:
+            return await self.compare(ctx, names, token)
+        collection = names[0]
 
         try:
             with interactive_reads():
@@ -132,21 +178,9 @@ class Floor(commands.Cog):
         logo_url = f"https://ipfs.io/ipfs/{img_hash}" if img_hash else None
 
         try:
-            with interactive_reads():
-                sales_data = await self._get_json("/atomicmarket/v2/sales", {
-                    "collection_name": collection, "state": 1, "sort": "price", "order": "asc",
-                    "limit": DEPTH_SCAN_LIMIT, "symbol": token, "min_assets": 1, "max_assets": 1,
-                })
+            depth = await self.depth(collection, token)
         except RuntimeError:
-            sales_data = None
-        if sales_data is None:
-            await ctx.send(embed=error_embed("Market Unavailable", "Try again in a moment."))
-            return
-        sales = sales_data.get("data")
-        if not isinstance(sales, list):
-            await ctx.send(embed=error_embed("Market Unavailable", "The market returned an invalid response. Try again later."))
-            return
-        depth = listing_depth(sales, token)
+            return await ctx.send(embed=error_embed("Market Unavailable", "Try again in a moment."))
 
         embed = discord.Embed(title=f"📊 {display_name} — Floor Price", color=NFT_COLOR)
         if logo_url:
@@ -157,6 +191,8 @@ class Floor(commands.Cog):
         if depth:
             prices, count, ceiling, bounded = depth
             embed.add_field(name="💰 Current Floor", value=f"**{format_market_amount(prices[0])} {token}**", inline=False)
+            embed.add_field(name="Floor trend · up to 30 sampled UTC days",
+                            value=await self.trend(collection, token, prices[0]), inline=False)
             near = f"At least {count}" if bounded else str(count)
             embed.add_field(name="Market depth", value=f"**{near}** single-NFT listing(s) within {DEPTH_PERCENT}% of the floor "
                             f"(up to {format_market_amount(ceiling)} {token}).", inline=False)

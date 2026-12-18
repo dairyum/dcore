@@ -272,8 +272,8 @@ class AcademyViewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored['correct'],1)
         interaction.edit_original_response.assert_awaited_once()
 
-    @patch.dict(os.environ, {"COOLDOWN_EXEMPT_USER_IDS": "20"})
     async def test_non_owner_cannot_donate_stock_even_as_server_admin(self):
+        self.enterContext(patch.dict(os.environ, {"COOLDOWN_EXEMPT_USER_IDS": "20"}))
         ctx=SimpleNamespace(author=SimpleNamespace(id=20),defer=AsyncMock(),send=AsyncMock())
         with patch('cogs.academy.verify_certificate_nft') as verify:
             with self.assertRaises(PermissionError): await Academy.stock.callback(self.cog,ctx,'1000')

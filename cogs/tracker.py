@@ -419,7 +419,7 @@ class PriceTracker(commands.Cog):
     # /price [token]
     # ──────────────────────────────────────────────────────────────
     @commands.hybrid_command(name="price", description="Check token price with 24h chart")
-    @app_commands.describe(token="Token symbol  ej: AGAR, WAX, DTEM, ETH, BNB")
+    @app_commands.describe(token="Token symbol  ej: AGAR, WAX, NOVO, ETH, BNB")
     async def price(self, ctx: commands.Context, token: str | None = None, period: Literal["1h", "24h", "7d"] = "24h"):
         await ctx.defer()
         loading = await send_loading(ctx, "Fetching price...", "Pulling live price + chart data from Alcor / CoinGecko / GeckoTerminal.")

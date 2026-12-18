@@ -30,8 +30,9 @@ class MineDecorTests(unittest.IsolatedAsyncioTestCase):
 
         await cog.show_decor(42, send)
         embed = send.await_args.kwargs['embed']
-        self.assertIn('Equipped', embed.fields[0].value)
-        self.assertIn('Equipped', embed.fields[1].value)
+        alt = send.await_args.kwargs['file'].description
+        self.assertIn('Starlight · Poster: Equipped', alt)
+        self.assertIn('Aurora · Lights: Equipped', alt)
         self.assertEqual(mining.find_one({'user_id': '42'})['best_streak'], 7)
         self.assertTrue(embed.image.url)
         view = send.await_args.kwargs['view']
@@ -40,7 +41,7 @@ class MineDecorTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await view.interaction_check(intruder))
 
         await cog.show_decor(42, send, change=('starlight', False))
-        self.assertIn('Unlocked', send.await_args.kwargs['embed'].fields[0].value)
+        self.assertIn('Starlight · Poster: Unlocked', send.await_args.kwargs['file'].description)
         self.assertFalse(mining.find_one({'user_id': '42'})['room_decor']['starlight'])
 
     async def test_repeat_mining_days_and_rare_trophy_inspection(self):
@@ -59,7 +60,7 @@ class MineDecorTests(unittest.IsolatedAsyncioTestCase):
 
         cog = object.__new__(MiningSimulator)
         cog.bot = SimpleNamespace(mining_collection=mining, wallets_collection=wallets)
-        ctx = SimpleNamespace(author=SimpleNamespace(id=42), send=AsyncMock())
+        ctx = SimpleNamespace(author=SimpleNamespace(id=42, display_name='Miner 42'), send=AsyncMock())
         await cog.show_trophy_case(ctx)
         embed = ctx.send.await_args.kwargs['embed']
         self.assertEqual([field.value for field in embed.fields], ['2', f'<t:{int(instant.timestamp())}:F>'])
@@ -76,7 +77,7 @@ class MineDecorTests(unittest.IsolatedAsyncioTestCase):
 
         await cog.show_decor(42, send, craft='ion', change=('circuit', True))
         self.assertNotIn('room_decor', mining.find_one(query))
-        self.assertIn('Blueprint ready to craft', send.await_args.kwargs['embed'].fields[3].value)
+        self.assertIn('Circuit · Rug: Ready to craft', send.await_args.kwargs['file'].description)
         await cog.show_decor(42, send, craft='circuit')
         record = mining.find_one(query)
         self.assertTrue(record['room_crafted']['circuit'])

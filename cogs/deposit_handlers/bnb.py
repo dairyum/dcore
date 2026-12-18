@@ -82,54 +82,21 @@ class BnbDeposit(BaseDeposit):
         loop = asyncio.get_event_loop()
         
         # Obtener balance actual
+        sync_id = f"bnb_{address.lower()}_BNB"
+        sync_doc = await asyncio.to_thread(self.sync_col.find_one, {"_id": sync_id})
         balance_wei = await loop.run_in_executor(
             None,
             lambda: self.w3.eth.get_balance(Web3.to_checksum_address(address))
         )
         current_bal = float(self.w3.from_wei(balance_wei, 'ether'))
         
-        # Obtener ultimo balance sincronizado
-        sync_id = f"bnb_{address.lower()}_BNB"
-        sync_doc = await loop.run_in_executor(
-            None,
-            lambda: self.sync_col.find_one({"_id": sync_id})
-        )
-        last_bal = sync_doc.get("bal", 0.0) if sync_doc else 0.0
-        
-        if current_bal > last_bal + 0.0001:  # Threshold para evitar dust
-            amount = current_bal - last_bal
-            
-            # Solo acreditar si ya habia un registro (no primera vez)
-            if sync_doc or current_bal < 0.1:
-                log.info(f"BNB DEPOSIT: +{amount:.8f} BNB | Address: {address[:12]}... | User: {user_id}")
-                
-                await self.credit_balance(user_id, "BNB", amount)
-                
-                token_info = {"symbol": "BNB", "precision": 18}
-                extra = f"Network: **BNB Smart Chain**\nAddress: `{address}`\n[View on BscScan](https://bscscan.com/address/{address})"
-                await self.notify_user(user_id, "BNB", amount, token_info, extra)
-                await self.log_deposit(user_id, "BNB", amount, "", address)
-            
-            # Actualizar balance sincronizado
-            await loop.run_in_executor(
-                None,
-                lambda: self.sync_col.update_one(
-                    {"_id": sync_id},
-                    {"$set": {"bal": current_bal, "last_update": datetime.now(timezone.utc)}},
-                    upsert=True
-                )
-            )
-        
-        elif current_bal < last_bal:
-            # Usuario retiro fondos
-            await loop.run_in_executor(
-                None,
-                lambda: self.sync_col.update_one(
-                    {"_id": sync_id},
-                    {"$set": {"bal": current_bal}},
-                    upsert=True
-                )
-            )
+        amount = await self.update_balance(
+            sync_id, sync_doc, current_bal, user_id, "BNB", 0.0001, initial_limit=0.1)
+        if amount is not None:
+            token_info = {"symbol": "BNB", "precision": 18}
+            extra = f"Network: **BNB Smart Chain**\nAddress: `{address}`\n[View on BscScan](https://bscscan.com/address/{address})"
+            await self.notify_user(user_id, "BNB", amount, token_info, extra)
+            await self.log_deposit(user_id, "BNB", amount, "", address)
     
     async def _check_token_balance(self, address: str, user_id: str, token: dict, user_doc: dict):
         """Check BEP20 token balance"""
@@ -150,6 +117,8 @@ class BnbDeposit(BaseDeposit):
             )
             
             # Obtener balance
+            sync_id = f"bnb_{address.lower()}_{symbol}"
+            sync_doc = await asyncio.to_thread(self.sync_col.find_one, {"_id": sync_id})
             raw_balance = await loop.run_in_executor(
                 None,
                 lambda: contract.functions.balanceOf(Web3.to_checksum_address(address)).call()
@@ -158,45 +127,13 @@ class BnbDeposit(BaseDeposit):
             decimals = token.get('precision', 18)
             current_bal = raw_balance / (10 ** decimals)
             
-            # Obtener ultimo balance
-            sync_id = f"bnb_{address.lower()}_{symbol}"
-            sync_doc = await loop.run_in_executor(
-                None,
-                lambda: self.sync_col.find_one({"_id": sync_id})
-            )
-            last_bal = sync_doc.get("bal", 0.0) if sync_doc else 0.0
-            
-            if current_bal > last_bal + 0.0001:
-                amount = current_bal - last_bal
-                
-                if sync_doc or current_bal < 10:
-                    log.info(f"{symbol} DEPOSIT: +{amount:.8f} {symbol} | Address: {address[:12]}... | User: {user_id}")
-                    
-                    await self.credit_balance(user_id, symbol, amount)
-                    
-                    token_info = {"symbol": symbol, "precision": decimals}
-                    extra = f"Network: **BNB Smart Chain**\nToken: {symbol}\n[View on BscScan](https://bscscan.com/address/{address})"
-                    await self.notify_user(user_id, symbol, amount, token_info, extra)
-                    await self.log_deposit(user_id, symbol, amount, "", address)
-                
-                await loop.run_in_executor(
-                    None,
-                    lambda: self.sync_col.update_one(
-                        {"_id": sync_id},
-                        {"$set": {"bal": current_bal, "last_update": datetime.now(timezone.utc)}},
-                        upsert=True
-                    )
-                )
-            
-            elif current_bal < last_bal:
-                await loop.run_in_executor(
-                    None,
-                    lambda: self.sync_col.update_one(
-                        {"_id": sync_id},
-                        {"$set": {"bal": current_bal}},
-                        upsert=True
-                    )
-                )
+            amount = await self.update_balance(
+                sync_id, sync_doc, current_bal, user_id, symbol, 0.0001, initial_limit=10)
+            if amount is not None:
+                token_info = {"symbol": symbol, "precision": decimals}
+                extra = f"Network: **BNB Smart Chain**\nToken: {symbol}\n[View on BscScan](https://bscscan.com/address/{address})"
+                await self.notify_user(user_id, symbol, amount, token_info, extra)
+                await self.log_deposit(user_id, symbol, amount, "", address)
                 
         except Exception as e:
             log.warning(f"Error checking {symbol} balance: {e}")

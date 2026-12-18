@@ -60,6 +60,7 @@ class Cursor(list):
         for name, order in reversed(fields):
             result.sort(key=lambda row: row.get(name, ''), reverse=order < 0)
         return Cursor(result)
+    def skip(self, size): return Cursor(self[size:])
     def limit(self, size): return Cursor(self[:size])
 
 

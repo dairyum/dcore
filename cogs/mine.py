@@ -3,7 +3,12 @@ from discord.ext import commands, tasks
 from discord import app_commands
 from discord.ui import View, Button
 import time
+import math
 import random
+from typing import Literal
+from tools import mine_expedition as expedition
+from tools.mine_station import open_station, station_info, team_text
+from tools.mine_dashboard import draw_dashboard, draw_mining_stats
 import asyncio
 import hashlib
 from types import SimpleNamespace
@@ -12,9 +17,16 @@ import logging
 from pymongo import ReturnDocument
 from pymongo.errors import PyMongoError
 from tools.ratelimit import rate_limiter, is_cooldown_exempt
-from tools.mine_card_gen import HARDWARE, MINT, UPGRADE_CAPS, generate_mine_card, hardware_card, workshop_image, workshop_postcard
+from tools.mine_card_gen import HARDWARE, MINT, UPGRADE_CAPS, generate_mine_card, workshop_image
+from tools.mine_panels import (
+    draw_comparison, draw_decorations, draw_hardware, draw_postcard,
+    draw_server_drive, draw_streak, draw_trophy, send_panel,
+)
 from tools.levelup_ui import prepare_levelup
 from tools.mine_terminal import show_mining_rig, publish_mining_result, send_workshop_art
+from tools.mine_leaderboard import MiningLeaderboardView, leaderboard_page, send_leaderboard
+from tools.nft_gallery import GALLERY_COLOR
+from tools.cache_utils import LRUCache
 from tools.mine_decor import (
     BLUEPRINT_DAYS_FIELD, DECORATIONS, LAST_RARE_FIELD, RARE_COUNT_FIELD,
     decoration_progress, equipped_decorations, owned_decorations,
@@ -27,8 +39,6 @@ from tools.runtime_metrics import runtime_metrics
 logger = logging.getLogger(__name__)
 
 BOT_ID = "bot"
-
-# Admin exempt from mining cooldowns (both the wallet-based and rate-limiter checks)
 
 COLORS = {
     'primary': 0x00BFFF,
@@ -120,6 +130,32 @@ def upgrade_comparison(upgrade_id, current):
         return f'Rare-drop base chance: **{before:.0%} → {after:.0%}** (rank bonuses apply separately)'
     label = 'Reward multiplier' if upgrade_id == 'efficiency' else 'XP multiplier'
     return f'{label}: **{before:g}× → {after:g}×**'
+
+def forecast(levels, level, network, average):
+    """Expected output per 24 hours of steady mining in one server."""
+    fx = {k: v["effect"](levels.get(k, 0)) for k, v in UPGRADES.items()}
+    rank = get_rank(level)
+    rate = 86400 / fx["speed"]
+    expected = rate * average * network * fx["efficiency"] * (1 + 2 * (fx["luck"] + rank["luck_bonus"]))
+    return expected, rate * 30 * fx["xp_boost"] * (1 + rank["xp_bonus"])
+
+
+def suggested_part(levels, level, network):
+    base, xp = forecast(levels, level, network, 1)
+    options = []
+    for key, spec in UPGRADES.items():
+        current = levels.get(key, 0)
+        if current >= spec["max_level"]:
+            continue
+        output, new_xp = forecast({**levels, key: current + 1}, level, network, 1)
+        cost = int(spec["base_cost"] * spec["cost_multiplier"] ** current)
+        options.append(((output / base - 1) / cost, (new_xp / xp - 1) / cost, key))
+    if not options:
+        return "All parts maxed"
+    gain, _, key = max(options)
+    next_level = levels.get(key, 0) + 1
+    return f"{HARDWARE[key][0]} Lv {next_level}" + (" · XP" if not gain else " · output/NOVO")
+
 
 DTEM_CHAIN_ID = "dtempest-chain-v1"
 
@@ -281,6 +317,31 @@ class MiningResultView(discord.ui.View):
             await interaction.response.send_message("❌ Changelog cog not found. Use `/changelog` manually.", ephemeral=True)
 
 
+def period_controls(view, user_id, command, selected, options, *, replace_attachments=False):
+    """Switch the current message in place, preserving the invoking member."""
+    for value, label in options:
+        button = Button(label=label, disabled=value == selected, row=1,
+                        style=discord.ButtonStyle.primary if value == selected else discord.ButtonStyle.secondary)
+
+        async def choose(interaction, choice=value):
+            if interaction.user.id != user_id:
+                return await interaction.response.send_message("Open your own mining report.", ephemeral=True)
+            await interaction.response.defer()
+            ctx = interaction_context(interaction)
+            async def edit(*, file=None, **kwargs):
+                if replace_attachments:
+                    kwargs["attachments"] = [file] if file else []
+                return await interaction.edit_original_response(**kwargs)
+
+            ctx.send = edit if replace_attachments else interaction.edit_original_response
+            await command(ctx, choice)
+            view.stop()
+
+        button.callback = choose
+        view.add_item(button)
+    return view
+
+
 class MiningDashboardView(discord.ui.View):
     def __init__(self, bot, user_id):
         super().__init__(timeout=120)
@@ -291,7 +352,7 @@ class MiningDashboardView(discord.ui.View):
         start_btn.callback = self.mine_callback
         self.add_item(start_btn)
 
-        stats_btn = discord.ui.Button(label="STATS", emoji=emoji(bot, "stats"), style=discord.ButtonStyle.primary, custom_id="mine_stats")
+        stats_btn = discord.ui.Button(label="Stats", emoji=emoji(bot, "stats"), style=discord.ButtonStyle.primary, custom_id="mine_stats")
         stats_btn.callback = self.stats_callback
         self.add_item(stats_btn)
 
@@ -303,19 +364,19 @@ class MiningDashboardView(discord.ui.View):
         decor_btn.callback = self.decor_callback
         self.add_item(decor_btn)
 
-        streak_btn = discord.ui.Button(label="STREAK", emoji=emoji(bot, "levelup"), style=discord.ButtonStyle.primary, custom_id="mine_streak")
+        streak_btn = discord.ui.Button(label="Streak", emoji=emoji(bot, "levelup"), style=discord.ButtonStyle.primary, custom_id="mine_streak")
         streak_btn.callback = self.streak_callback
         self.add_item(streak_btn)
 
-        compare_btn = discord.ui.Button(label="COMPARE", emoji=emoji(bot, "reputation"), style=discord.ButtonStyle.secondary, custom_id="mine_compare")
+        compare_btn = discord.ui.Button(label="Compare", emoji=emoji(bot, "reputation"), style=discord.ButtonStyle.secondary, custom_id="mine_compare")
         compare_btn.callback = self.compare_callback
         self.add_item(compare_btn)
 
-        boost_btn = discord.ui.Button(label="BOOST", emoji=emoji(bot, "mine_speed"), style=discord.ButtonStyle.secondary, custom_id="mine_boost")
+        boost_btn = discord.ui.Button(label="Boost", emoji=emoji(bot, "mine_speed"), style=discord.ButtonStyle.secondary, custom_id="mine_boost")
         boost_btn.callback = self.boost_callback
         self.add_item(boost_btn)
 
-        leaderboard_btn = discord.ui.Button(label="LEADERBOARD", emoji=emoji(bot, "levelup"), style=discord.ButtonStyle.secondary, custom_id="mine_leaderboard")
+        leaderboard_btn = discord.ui.Button(label="Leaderboard", emoji=emoji(bot, "levelup"), style=discord.ButtonStyle.secondary, custom_id="mine_leaderboard")
         leaderboard_btn.callback = self.leaderboard_callback
         self.add_item(leaderboard_btn)
 
@@ -326,6 +387,20 @@ class MiningDashboardView(discord.ui.View):
         postcard_btn = Button(label="Postcard", style=discord.ButtonStyle.secondary)
         postcard_btn.callback = self.postcard_callback
         self.add_item(postcard_btn)
+        station = Button(label="Station & prestige", style=discord.ButtonStyle.success)
+        station.callback = self.station_callback
+        self.add_item(station)
+
+    async def station_callback(self, interaction):
+        if str(interaction.user.id) != self.user_id:
+            await interaction.response.send_message("Open your own /minedash.", ephemeral=True)
+            return
+        cog = self.bot.get_cog("MiningSimulator")
+        if cog is None:
+            await interaction.response.send_message("The station is temporarily unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await open_station(interaction_context(interaction), cog)
 
     async def mine_callback(self, interaction: discord.Interaction):
         if str(interaction.user.id) != self.user_id:
@@ -341,11 +416,12 @@ class MiningDashboardView(discord.ui.View):
         if str(interaction.user.id) != self.user_id:
             await interaction.response.send_message("This is not your dashboard!", ephemeral=True)
             return
-        await interaction.response.defer()
-        command = self.bot.get_command("mine_stats")
-        ctx = await self.bot.get_context(interaction.message)
-        ctx.author = interaction.user
-        await ctx.invoke(command)
+        cog = self.bot.get_cog("MiningSimulator")
+        if cog is None:
+            await interaction.response.send_message("Mining stats are temporarily unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        await cog.mine_stats(interaction_context(interaction))
 
     async def upgrades_callback(self, interaction: discord.Interaction):
         if str(interaction.user.id) != self.user_id:
@@ -367,7 +443,8 @@ class MiningDashboardView(discord.ui.View):
             await interaction.response.send_message("Decorations are temporarily unavailable.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
-        await cog.show_decor(interaction.user.id, interaction_context(interaction).send)
+        await cog.show_decor(interaction.user.id, interaction_context(interaction).send,
+                             name=interaction.user.display_name)
 
     async def open_room_panel(self, interaction, method):
         if str(interaction.user.id) != self.user_id:
@@ -390,33 +467,65 @@ class MiningDashboardView(discord.ui.View):
         if str(interaction.user.id) != self.user_id:
             await interaction.response.send_message("This is not your dashboard!", ephemeral=True)
             return
-        await interaction.response.defer()
-        command = self.bot.get_command("mine_streak")
-        ctx = await self.bot.get_context(interaction.message)
-        ctx.author = interaction.user
-        await ctx.invoke(command)
+        cog = self.bot.get_cog("MiningSimulator")
+        if cog is None:
+            await interaction.response.send_message("Mining streak is temporarily unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        await cog.mine_streak(interaction_context(interaction))
 
     async def compare_callback(self, interaction: discord.Interaction):
         if str(interaction.user.id) != self.user_id:
             await interaction.response.send_message("This is not your dashboard!", ephemeral=True)
             return
-        await interaction.response.send_message("Mention a user to compare with: `/mine_compare @user`", ephemeral=True)
+        cog = self.bot.get_cog("MiningSimulator")
+        if cog is None:
+            await interaction.response.send_message("Mining comparison is temporarily unavailable.", ephemeral=True)
+            return
+        if not interaction.guild:
+            await interaction.response.send_message("Use `/mine_compare @user` in a server to select another miner.",
+                                                    ephemeral=True)
+            return
+        picker = discord.ui.UserSelect(placeholder="Choose a miner")
+        view = View(timeout=120)
+        view.add_item(picker)
+
+        async def compare_selected(selection):
+            if str(selection.user.id) != self.user_id:
+                await selection.response.send_message("Open your own mining dashboard.", ephemeral=True)
+                return
+            target = picker.values[0]
+            if target.bot:
+                await selection.response.send_message("Choose a player to compare with.", ephemeral=True)
+                return
+            await selection.response.defer(ephemeral=True, thinking=True)
+            await cog.show_comparison(interaction_context(selection), target, ephemeral=True)
+
+        picker.callback = compare_selected
+        await interaction.response.send_message("Choose a miner to compare hardware and estimated production.",
+                                                view=view, ephemeral=True)
 
     async def boost_callback(self, interaction: discord.Interaction):
         if str(interaction.user.id) != self.user_id:
             await interaction.response.send_message("This is not your dashboard!", ephemeral=True)
             return
-        await interaction.response.send_message("Use `/mine_boost <hours>` to activate a boost!", ephemeral=True)
+        cog = self.bot.get_cog("MiningSimulator")
+        if cog is None:
+            await interaction.response.send_message("Server drive is temporarily unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await cog.team_status(interaction_context(interaction), ephemeral=True)
 
     async def leaderboard_callback(self, interaction: discord.Interaction):
         if str(interaction.user.id) != self.user_id:
             await interaction.response.send_message("This is not your dashboard!", ephemeral=True)
             return
-        await interaction.response.defer()
-        command = self.bot.get_command("mine_leaderboard")
-        ctx = await self.bot.get_context(interaction.message)
-        ctx.author = interaction.user
-        await ctx.invoke(command)
+        cog = self.bot.get_cog("MiningSimulator")
+        if cog is None:
+            await interaction.response.send_message("Mining leaderboard is temporarily unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True)
+        await cog.mine_leaderboard(interaction_context(interaction))
 
 
 class DecorationView(discord.ui.View):
@@ -439,9 +548,9 @@ class DecorationView(discord.ui.View):
                         embed=embed, view=view, attachments=[file] if file else [])
 
                 if make:
-                    await self.cog.show_decor(self.user_id, edit, craft=decor_key)
+                    await self.cog.show_decor(self.user_id, edit, craft=decor_key, name=interaction.user.display_name)
                 else:
-                    await self.cog.show_decor(self.user_id, edit, change=(decor_key, equip))
+                    await self.cog.show_decor(self.user_id, edit, change=(decor_key, equip), name=interaction.user.display_name)
 
             button.callback = choose
             self.add_item(button)
@@ -481,6 +590,7 @@ class HardwareView(discord.ui.View):
 class MiningSimulator(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self.leaderboard_names = LRUCache(max_size=512)
         self.active_mining_sessions = {}
         self.config_mine_col = bot.db['config_mine']
         # One doc per (user, server): each server has its own mining cooldown
@@ -507,14 +617,12 @@ class MiningSimulator(commands.Cog):
     def tokens(self): return getattr(self.bot, 'tokens', [])
 
     async def get_user_stats(self, user_id: str) -> dict:
-        """Load user mining stats from DB with in-memory cache.
-        Always loads from DB on first access (fixes data loss on restart)."""
-        if user_id in mining_stats:
-            return mining_stats[user_id]
+        """Read committed mining stats, including purchases made on another worker."""
         loop = asyncio.get_event_loop()
         db_stats = await loop.run_in_executor(None, lambda: self.bot.mining_collection.find_one({"user_id": user_id}))
         if db_stats:
             stats = {
+                "shields": db_stats.get("shields", 0),
                 "total_blocks": db_stats.get("total_blocks", 0),
                 "total_earnings": db_stats.get("total_mined", 0),
                 "streak": db_stats.get("streak", 0),
@@ -534,7 +642,6 @@ class MiningSimulator(commands.Cog):
                 "boost_end_time": 0,
                 "boost_multiplier": 1,
             }
-        mining_stats[user_id] = stats
         return stats
 
     async def room_progress(self, user_id, wallet=None):
@@ -550,7 +657,7 @@ class MiningSimulator(commands.Cog):
 
         return await asyncio.to_thread(read)
 
-    async def show_decor(self, user_id, send, *, change=None, craft=None):
+    async def show_decor(self, user_id, send, *, change=None, craft=None, name="Mining workshop"):
         record, progress = await self.room_progress(str(user_id))
         unlocked = unlocked_decorations(progress)
         owned = owned_decorations(record, unlocked)
@@ -569,11 +676,12 @@ class MiningSimulator(commands.Cog):
             unlocked = unlocked_decorations(progress)
             owned = owned_decorations(record, unlocked)
         equipped = equipped_decorations(record, progress)
-        embed = discord.Embed(
-            title="DCORE · Room decorations", color=WORKSHOP_COLOR,
-            description=(f"**{progress['blocks']:,} blocks mined** · **{progress['streak']:,} day best streak**\n"
-                         f"**{progress['days']:,} different mining days** recorded for blueprints (UTC)."),
-        )
+        embed = discord.Embed(title="DCORE · Decorations", color=GALLERY_COLOR)
+        embed.set_footer(text="Blueprints count distinct UTC mining days. Crafting is free.")
+        details = embed.copy()
+        details.description = (f"{progress['blocks']:,} blocks · {progress['streak']:,} day best streak · "
+                               f"{progress['days']:,} distinct mining days")
+        items = []
         for key, item in DECORATIONS.items():
             status = 'Locked'
             if key in equipped:
@@ -581,13 +689,15 @@ class MiningSimulator(commands.Cog):
             elif key in owned:
                 status = 'Crafted' if item.is_blueprint else 'Unlocked'
             elif key in unlocked:
-                status = 'Blueprint ready to craft'
-            embed.add_field(name=f'{item.name} · {item.category}',
-                            value=f'**{status}** · {item.target:,} {item.unit}', inline=False)
-        embed.set_footer(text='Blueprints use days recorded since workshop missions began. Crafting is free.')
+                status = 'Ready to craft'
+            items.append((key, status))
+            details.add_field(name=f'{item.name} · {item.category}',
+                              value=f'**{status}** · {min(progress[item.metric], item.target):,}/{item.target:,} {item.unit}',
+                              inline=False)
         view = DecorationView(self, user_id, unlocked, owned, equipped)
-        await self.send_rig_room(SimpleNamespace(send=send), embed, record.get('upgrades', {}),
-                                 decorations=room_decorations(record, progress), view=view, ephemeral=True)
+        await send_panel(SimpleNamespace(send=send), embed, details, "dcore-decorations.jpg", draw_decorations,
+                         name, record.get("upgrades") or {}, room_decorations(record, progress),
+                         progress, items, view=view, ephemeral=True)
 
     def craft_decoration(self, user_id, key, record):
         collection = self.bot.mining_collection
@@ -601,14 +711,16 @@ class MiningSimulator(commands.Cog):
     async def show_trophy_case(self, ctx):
         record, progress = await self.room_progress(str(ctx.author.id))
         count, last = progress['rare_blocks'], progress['last_rare_at']
-        embed = discord.Embed(title='DCORE · Rare block trophy', color=COLORS['gold'])
+        embed = discord.Embed(title='DCORE · Trophy case', color=GALLERY_COLOR)
         embed.description = ('Your first rare block adds this trophy to the workshop.' if not count
                              else 'Your trophy is on display in the workshop.')
         embed.add_field(name='Rare blocks found', value=f'{count:,}', inline=True)
         embed.add_field(name='Last rare block', value=f'<t:{last}:F>' if last else 'None recorded yet', inline=True)
         embed.set_footer(text='Counts include blocks recorded since trophy tracking began.')
-        await self.send_rig_room(ctx, embed, record.get('upgrades', {}),
-                                 decorations=room_decorations(record, progress), ephemeral=True)
+        last_date = datetime.fromtimestamp(last, timezone.utc).strftime("%d %b %Y · %H:%M UTC") if last else None
+        await send_panel(ctx, embed, embed.copy(), "dcore-trophy-case.jpg", draw_trophy,
+                         ctx.author.display_name, record.get("upgrades") or {}, room_decorations(record, progress),
+                         count, last_date, ephemeral=True)
 
     async def show_postcard(self, ctx):
         try:
@@ -616,8 +728,8 @@ class MiningSimulator(commands.Cog):
             queued = time.monotonic()
             def render():
                 started = time.monotonic()
-                return workshop_postcard(ctx.author.display_name, record.get('upgrades', {}),
-                                         room_decorations(record, progress)), started
+                return draw_postcard(ctx.author.display_name, record.get("upgrades") or {},
+                                     room_decorations(record, progress), progress["blocks"]), started
 
             art, started = await asyncio.to_thread(render)
             runtime_metrics.observe("mine.postcard_wait", started - queued)
@@ -658,7 +770,7 @@ class MiningSimulator(commands.Cog):
             await ctx.send(f"❌ Token {token} not found in global registry.", ephemeral=True)
             return
 
-        if min_reward >= max_reward:
+        if not all(map(math.isfinite, (min_reward, max_reward))) or min_reward >= max_reward:
             await ctx.send("❌ Min reward must be less than max reward.", ephemeral=True)
             return
 
@@ -703,7 +815,7 @@ class MiningSimulator(commands.Cog):
 
     def format_quantity(self, amount, token):
         prec = token.get('precision', 4) if isinstance(token, dict) else 4
-        symbol = token.get('symbol', 'DTEM').upper() if isinstance(token, dict) else 'DTEM'
+        symbol = token.get('symbol', 'NOVO').upper() if isinstance(token, dict) else 'NOVO'
         return f"{amount:.{prec}f} {symbol}"
 
     async def get_reward_multiplier(self, user_stats=None):
@@ -733,26 +845,12 @@ class MiningSimulator(commands.Cog):
         upgrade = UPGRADES[upgrade_id]
         return int(upgrade["base_cost"] * (upgrade["cost_multiplier"] ** current_level))
 
-    async def update_streak(self, user_id):
-        stats = await self.get_user_stats(user_id)
-        today = datetime.now(timezone.utc).date().isoformat()
-        last_mine = stats.get("last_mine_date")
-
-        if last_mine is None:
-            stats["streak"] = 1
-        elif last_mine != today:
-            yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
-            if last_mine == yesterday:
-                stats["streak"] += 1
-            else:
-                stats["streak"] = 1
-
-        stats["last_mine_date"] = today
-        return stats["streak"]
-
     async def start_rig(self, interaction):
         await interaction.response.defer(thinking=True)
-        await self.mine(interaction_context(interaction))
+        ctx = interaction_context(interaction)
+        ctx.bot = self.bot
+        ctx.mining_request = str(interaction.id)
+        await self.mine(ctx)
 
     async def show_cooldown(self, ctx, remaining, where, upgrades):
         ready = int(time.time() + remaining) + 1
@@ -790,15 +888,13 @@ class MiningSimulator(commands.Cog):
             user_wallet = {'user_id': user_id, 'xp': 0, 'level': 1}
             for t in self.tokens:
                 user_wallet[t['symbol']] = 0.0
-            await loop.run_in_executor(None, lambda: self.bot.wallets_collection.insert_one(user_wallet))
+            await asyncio.to_thread(self.bot.wallets_collection.update_one, {"user_id": user_id},
+                                    {"$setOnInsert": user_wallet}, upsert=True)
+            user_wallet = await asyncio.to_thread(self.bot.wallets_collection.find_one, {"user_id": user_id})
 
         # Get user stats (always loaded from DB via get_user_stats)
         user_stats = await self.get_user_stats(user_id)
         
-        if user_id in self.active_mining_sessions:
-            await ctx.send("⚠️ Node already active!", ephemeral=True)
-            return
-
         # Get upgrade levels
         upgrades = dict(user_stats.get("upgrades", {}))
 
@@ -820,21 +916,7 @@ class MiningSimulator(commands.Cog):
         speed_level = upgrades.get("speed", 0)
         cooldown = UPGRADES["speed"]["effect"](speed_level)
 
-        # If user has overclock charges, skip cooldown check
-        # FIX: Use atomic decrement — only deduct if charges > 0
-        # This prevents consuming a charge if mining fails later
-        used_overclock = False
-        if overclock_charges > 0 and not is_cooldown_exempt(user_id):
-            oc_result = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one_and_update(
-                {'user_id': user_id, 'overclock_charges': {'$gt': 0}},
-                {'$inc': {'overclock_charges': -1}},
-                return_document=True
-            ))
-            if oc_result:
-                used_overclock = True
-                overclock_charges = oc_result.get('overclock_charges', 0)
-
-        if not used_overclock and not is_cooldown_exempt(user_id):
+        if not overclock_charges and not is_cooldown_exempt(user_id):
             # Wallet-based cooldown check (respects speed upgrade)
             if last_mined > 0 and time.time() - last_mined < cooldown:
                 rem = cooldown - (time.time() - last_mined)
@@ -849,7 +931,23 @@ class MiningSimulator(commands.Cog):
                 await self.show_cooldown(ctx, cd_remaining, where, upgrades)
                 return
 
+        if user_id in self.active_mining_sessions:
+            await ctx.send("A block is already in progress.", ephemeral=True)
+            return
         self.active_mining_sessions[user_id] = True
+        try:
+            await self._mine_block(ctx, user_wallet, user_stats, upgrades, cd_scope, cd_command, cooldown)
+        except NFTActionError as exc:
+            await ctx.send(str(exc), ephemeral=True)
+        except Exception:
+            logger.exception("Mining request failed")
+            await ctx.send("Check /mine_stats and your balance before trying again.", ephemeral=True)
+        finally:
+            self.active_mining_sessions.pop(user_id, None)
+
+    async def _mine_block(self, ctx, user_wallet, user_stats, upgrades, cd_scope, cd_command, cooldown):
+        user_id = str(ctx.author.id)
+        loop = asyncio.get_running_loop()
 
         def get_val(doc, key):
             if not doc: return 0.0
@@ -880,7 +978,6 @@ class MiningSimulator(commands.Cog):
                     available.append(t)
 
             if not available:
-                del self.active_mining_sessions[user_id]
                 await ctx.send("🚫 Liquidity pool dry! Please wait for a refill.", ephemeral=True)
                 return
 
@@ -917,138 +1014,46 @@ class MiningSimulator(commands.Cog):
             room_record, room_progress = {}, decoration_progress(user_stats, user_wallet)
         decorations = room_decorations(room_record, room_progress)
 
-        # FIX: Atomic deduction from bot wallet — race condition safe
-        bot_wallet_after = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one_and_update(
-            {'user_id': BOT_ID, reward_symbol: {'$gte': reward_amount}},
-            {'$inc': {reward_symbol: -reward_amount}},
-            return_document=True
-            ))
-
-        if not bot_wallet_after:
-            del self.active_mining_sessions[user_id]
-            await ctx.send(f"🚫 Liquidity for **{reward_symbol}** is dry! Please wait for a refill.", ephemeral=True)
-            return
-
+        msg = await show_mining_rig(ctx, hardware_loadout(upgrades), upgrades, decorations)
+        rank_xp_bonus = 1 + rank["xp_bonus"]
+        xp_base = random.randint(20, 40) * UPGRADES["xp_boost"]["effect"](upgrades.get("xp_boost", 0)) * rank_xp_bonus
+        request = getattr(ctx, "mining_request", None) or str((getattr(ctx, "interaction", None) or ctx.message).id)
+        params = dict(uid=user_id, scope=cd_scope, channel=str(ctx.channel.id),
+                      now=datetime.now(timezone.utc), request=request, cooldown=cooldown,
+                      exempt=is_cooldown_exempt(user_id), symbol=reward_symbol, amount=reward_amount,
+                      xp_base=xp_base, lucky=lucky, critical=random.random() < .08,
+                      item=expedition.discovery(random.random()), overclock_roll=random.random())
         try:
-            msg = await show_mining_rig(ctx, hardware_loadout(upgrades), upgrades, decorations)
-
-            # Process mining - increment global block counter in MongoDB
-            result = await loop.run_in_executor(None, lambda: self.bot.mining_collection.find_one_and_update(
-                {'_id': 'global_stats'},
-                {'$inc': {'total_blocks': 1}},
-                upsert=True,
-                return_document=True
-            ))
-            total_blocks = result.get('total_blocks', 1) if result else 1
-
-            # XP boost upgrade
-            xp_level = upgrades.get("xp_boost", 0)
-            xp_multiplier = UPGRADES["xp_boost"]["effect"](xp_level)
-
-            # Rank XP bonus
-            rank_xp_bonus = 1.0 + rank["xp_bonus"]
-
-            # Streak XP bonus (progressive)
-            streak = user_stats.get("streak", 0)
-            streak_xp_bonus = 1.0
-            if streak >= 365:
-                streak_xp_bonus = 2.0
-            elif streak >= 100:
-                streak_xp_bonus = 1.5
-            elif streak >= 60:
-                streak_xp_bonus = 1.35
-            elif streak >= 30:
-                streak_xp_bonus = 1.2
-            elif streak >= 14:
-                streak_xp_bonus = 1.15
-            elif streak >= 7:
-                streak_xp_bonus = 1.1
-            elif streak >= 3:
-                streak_xp_bonus = 1.05
-
-            xp_gain = int(random.randint(20, 40) * xp_multiplier * rank_xp_bonus * streak_xp_bonus)
-
-            level_up, current_level = await self.bot.add_xp(user_id, xp_gain)
-
-            # Record milestones atomically with the reward, before rendering any receipts.
-            credit_update = workshop_credit_fields(user_wallet, datetime.now(timezone.utc), lucky)
-            credit_update.setdefault('$inc', {}).update({reward_symbol: reward_amount, 'mining_points': 1})
-            credited_wallet = await asyncio.to_thread(
-                self.bot.wallets_collection.find_one_and_update,
-                {'user_id': user_id}, credit_update, return_document=ReturnDocument.AFTER,
-            )
-
-            # Start this server's cooldown (other servers are unaffected)
-            await loop.run_in_executor(None, lambda: self.cooldowns_col.update_one(
-                {'user_id': user_id, 'guild_id': cd_scope},
-                {'$set': {
-                    'last_mined': time.time(),
-                    'channel_id': str(ctx.channel.id),
-                    'ready_notification_sent': False
-                }},
-                upsert=True
-            ))
-
-            # Update user stats
-            user_stats = mining_stats[user_id]
-            previous_streak = user_stats.get("streak", 0)
-            user_stats["total_blocks"] += 1
-            user_stats["total_earnings"] += reward_amount
-            await self.update_streak(user_id)
-
-            # Streak milestone display
-            streak_bonus_text = ""
-            current_streak = user_stats.get("streak", 0)
-
-            if current_streak > 0 and current_streak % 7 == 0:
-                streak_bonus_text = f"\n🎉 Streak Milestone! {current_streak} days!"
-            elif current_streak in (3, 5, 10, 14, 21, 30, 60, 90, 100, 180, 365):
-                streak_bonus_text = f"\n🔥 Streak Milestone! {current_streak} days!"
-
-            # Save to MongoDB for dashboard
-            saved_streak = room_progress['streak']
-            best_streak = max(previous_streak, current_streak, saved_streak)
-            try:
-                await loop.run_in_executor(None, lambda: self.bot.mining_collection.update_one(
-                    {'user_id': user_id},
-                    {'$set': {
-                        'total_mined': user_stats.get('total_earnings', 0),
-                        'total_blocks': user_stats.get('total_blocks', 0),
-                        'streak': user_stats.get('streak', 0),
-                        'last_mine_date': user_stats.get('last_mine_date'),
-                        'boost_end_time': user_stats.get('boost_end_time', 0)
-                    }, '$max': {'best_streak': best_streak}},
-                    upsert=True
-                ))
-                saved_streak = best_streak
-            except Exception as e:
-                logger.error(f"Error saving mining stats to MongoDB: {e}")
-
-            current_room_progress = decoration_progress(
-                {'total_blocks': user_stats['total_blocks'], 'best_streak': saved_streak}, credited_wallet)
-            new_decor = unlocked_decorations(current_room_progress) - unlocked_decorations(room_progress)
-            decorations = room_decorations(room_record, current_room_progress)
-
-            # Overclock event (3% chance)
-            overclock_triggered = False
-            if overclock_charges == 0 and random.random() < 0.03:
-                overclock_triggered = True
-                await loop.run_in_executor(None, lambda: self.bot.wallets_collection.update_one({'user_id': user_id}, {'$set': {'overclock_charges': 3}}))
-
-            updated_user = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one({'user_id': user_id}))
+            result = await upgrade_transaction(self.bot.db, lambda session: expedition.settle(self.bot, session, **params))
+        except Exception:
+            if msg:
+                try:
+                    await msg.edit(content="Mining could not be confirmed. Check your balance.", embeds=[], attachments=[])
+                except discord.HTTPException:
+                    pass
+            raise
+        mining_stats.pop(user_id, None)
+        rate_limiter.record_use(user_id, cd_command)
+        try:
+            updated_user, saved = result["wallet"], result["record"]
+            current_level, xp_gain = updated_user["level"], result["xp"]
+            level_up, total_blocks = result["leveled"], result["height"]
             max_xp = self.bot.calculate_xp_for_level(current_level)
-
-            streak = user_stats.get("streak", 0)
-            streak_milestone = bool(streak_bonus_text)
-
+            overclock_triggered, used_overclock = result["triggered"], result["used"]
+            overclock_charges = updated_user["overclock_charges"]
+            current_room_progress = decoration_progress(saved, updated_user)
+            new_decor = unlocked_decorations(current_room_progress) - unlocked_decorations(room_progress)
+            decorations = room_decorations(saved, current_room_progress)
+            streak = saved["streak"]
+            streak_milestone = streak % 7 == 0 or streak in (3, 5, 10, 30, 60, 90, 100, 180, 365)
             bonus_parts = []
-            if rank_xp_bonus > 1.0:
-                bonus_parts.append(f"+{int((rank_xp_bonus - 1) * 100)}% rank")
-            if streak_xp_bonus > 1.0:
-                bonus_parts.append(f"+{int((streak_xp_bonus - 1) * 100)}% streak")
+            for label, factor in (("rank", rank_xp_bonus), ("streak", result["factor"])):
+                if factor > 1:
+                    bonus_parts.append(f"+{factor - 1:.0%} {label}")
+            if result["team"] >= expedition.GOAL:
+                bonus_parts.append("+25% server")
             xp_bonus_text = " · ".join(bonus_parts)
-
-            prec = reward_token.get('precision', 4) if isinstance(reward_token, dict) else 4
+            prec = reward_token.get("precision", 4)
             reward_text = f"{reward_amount:.{prec}f} {reward_symbol.upper()}"
 
             card_buf = None
@@ -1089,6 +1094,8 @@ class MiningSimulator(commands.Cog):
                 title = "DCORE · Overclocked block"
                 color = COLORS['legendary']
 
+            if result["critical"]:
+                title, color = "DCORE · Critical block", COLORS["gold"]
             success_embed = discord.Embed(title=title, color=color, timestamp=datetime.now(timezone.utc))
             success_embed.add_field(name='Wallet credited', value=f'**+{reward_text}**', inline=True)
             success_embed.add_field(name='Progress', value=f'**+{xp_gain} XP** · Level **{current_level}**', inline=True)
@@ -1097,6 +1104,10 @@ class MiningSimulator(commands.Cog):
             elif overclock_charges > 0:
                 success_embed.description = f"⚡ Overclock active — **{overclock_charges}** charges left"
 
+            if result["notes"]:
+                success_embed.add_field(name="Expedition", value="\n".join(result["notes"]), inline=False)
+            if result["team"]:
+                success_embed.add_field(name="Server drive", value=team_text(result["team"]), inline=False)
             if new_decor:
                 names = ', '.join(f'{item.name} {item.category}' + (' blueprint' if item.is_blueprint else '')
                                   for key, item in DECORATIONS.items() if key in new_decor)
@@ -1131,16 +1142,16 @@ class MiningSimulator(commands.Cog):
                 if card_buf:
                     card_buf.close()
 
-            # Record successful use for rate limiting
-            rate_limiter.record_use(user_id, cd_command)
-
-        except Exception as e:
-            import traceback
-            logger.error(f"Mining error: {e}\n{traceback.format_exc()}")
-            await ctx.send(f"🚫 Core malfunction: {str(e)[:100]}")
-        finally:
-            if user_id in self.active_mining_sessions:
-                del self.active_mining_sessions[user_id]
+        except Exception:
+            logger.exception("Block credited but receipt delivery failed")
+            receipt = f"Block #{result['height']} credited · +{reward_amount:.8g} {reward_symbol} · +{result['xp']} XP"
+            if msg is not None:
+                try:
+                    await msg.edit(content=receipt, embeds=[], attachments=[])
+                    return
+                except discord.HTTPException:
+                    logger.warning("Could not update the mining message", exc_info=True)
+            await ctx.send(receipt)
 
     # ===== MINEDASH COMMAND =====
     @commands.hybrid_command(name="minedash", description="🎮 Open your personal mining dashboard")
@@ -1149,31 +1160,39 @@ class MiningSimulator(commands.Cog):
         if getattr(ctx, 'interaction', None):
             await ctx.defer()
         user_id = str(ctx.author.id)
-        loop = asyncio.get_event_loop()
-        
-        # Get user stats (async way)
-        user_wallet = await loop.run_in_executor(
-            None, 
-            lambda: self.bot.wallets_collection.find_one({'user_id': user_id})
+        wallet, global_stats = await asyncio.gather(
+            asyncio.to_thread(self.bot.wallets_collection.find_one, {"user_id": user_id}),
+            asyncio.to_thread(self.bot.mining_collection.find_one, {"_id": "global_stats"}),
         )
-        
-        # Get mining stats
-        mining_points = user_wallet.get('mining_points', 0) if user_wallet else 0
-        level = user_wallet.get('level', 1) if user_wallet else 1
-        mining_stats_doc = await loop.run_in_executor(
-            None,
-            lambda: self.bot.mining_collection.find_one({'_id': 'global_stats'}) or {}
-        )
-        total_blocks = mining_stats_doc.get('total_blocks', 0)
-        
-        upgrades = (await self.get_user_stats(user_id)).get("upgrades", {})
-        embed = discord.Embed(title="DCORE · Mining workshop", color=WORKSHOP_COLOR)
+        wallet = wallet or {}
+        mining_points = wallet.get("mining_points", 0)
+        level = wallet.get("level", 1)
+        total_blocks = (global_stats or {}).get("total_blocks", 0)
+        record, progress = await self.room_progress(user_id, wallet)
+        upgrades = record.get("upgrades") or {}
+        team_blocks = await self.team_blocks(ctx.guild.id) if ctx.guild else None
+
+        embed = discord.Embed(title="DCORE · Mining workshop", color=GALLERY_COLOR)
         embed.set_author(name=ctx.author.display_name, icon_url=ctx.author.display_avatar.url)
-        embed.add_field(name="Miner level", value=str(level), inline=True)
-        embed.add_field(name="Blocks mined", value=f"{mining_points:,}", inline=True)
-        embed.add_field(name="Network height", value=f"#{total_blocks:,}", inline=True)
-        embed.add_field(name="Installed hardware", value=hardware_loadout(upgrades), inline=False)
-        await self.send_rig_room(ctx, embed, upgrades, view=MiningDashboardView(self.bot, user_id))
+        details = embed.copy()
+        details.add_field(name="Miner level", value=str(level), inline=True)
+        details.add_field(name="Blocks mined", value=f"{mining_points:,}", inline=True)
+        details.add_field(name="Network height", value=f"#{total_blocks:,}", inline=True)
+        details.add_field(name="Installed hardware", value=hardware_loadout(upgrades), inline=False)
+        station_info(details, record)
+        if team_blocks is not None:
+            details.add_field(name="Server drive", value=team_text(team_blocks), inline=False)
+        alt = "\n".join(f"{field.name}: {field.value.replace('**', '')}" for field in details.fields)
+
+        try:
+            art = await asyncio.to_thread(draw_dashboard, ctx.author.display_name, level, mining_points,
+                                          total_blocks, upgrades, record, room_decorations(record, progress), team_blocks)
+        except (OSError, ValueError):
+            logger.exception("Could not render mining dashboard")
+            art = None
+
+        await send_workshop_art(ctx, embed, art, "dcore-minedash.jpg", description=alt[:1024],
+                                fallback_embed=details, view=MiningDashboardView(self.bot, user_id))
 
     async def send_rig_room(self, ctx, embed, upgrades, *, decorations=None, **kwargs):
         try:
@@ -1196,31 +1215,51 @@ class MiningSimulator(commands.Cog):
 
     async def show_hardware(self, ctx):
         user_id = str(ctx.author.id)
-        levels = (await self.get_user_stats(user_id)).get("upgrades", {})
+        record, progress = await self.room_progress(user_id)
+        levels = record.get("upgrades") or {}
         embed = discord.Embed(
             title="DCORE · Hardware",
             description="Choose a component to review its next level before paying in NOVO.",
-            color=WORKSHOP_COLOR,
+            color=GALLERY_COLOR,
         )
         view = HardwareView(self, ctx.author.id)
+        config = await self.get_server_mining_config(ctx.guild.id) if getattr(ctx, "guild", None) else None
+        if config and any(t["symbol"] == config["token_symbol"] for t in self.tokens):
+            average = (float(config["min_reward"]) + float(config["max_reward"])) / 2
+            unit = config["token_symbol"]
+        else:
+            average, unit = 1, "base rewards"
+        wallet = await asyncio.to_thread(self.bot.wallets_collection.find_one, {"user_id": user_id}) or {}
+        level = wallet.get("level", 1)
+        network = await self.get_reward_multiplier()
+        before, before_xp = forecast(levels, level, network, average)
+        details = embed.copy()
+        details.add_field(name="24h simulator · one server",
+            value=f"Now **{before:.5g} {unit}** · ~{before_xp:.0f} XP\n"
+                  "Continuous mining at current network tier, including average lucky drops. "
+                  "Excludes temporary boosts, overclock and streaks. A base reward is one normal random payout.",
+            inline=False)
+        suggestion = suggested_part(levels, level, network)
+        details.set_footer(text="Suggested next part · " + suggestion)
+        embed.set_footer(text="24h estimate · One server · Excludes temporary boosts, overclock and streaks")
         parts = []
         for key, (component, effect, _, _) in HARDWARE.items():
             current = levels.get(key, 0)
             maximum = UPGRADES[key]["max_level"]
             cost = self.calculate_upgrade_cost(key, current) if current < maximum else None
-            parts.append((key, current, maximum, cost))
             status = f"**{cost:,} NOVO** · {upgrade_comparison(key, current)}" if cost is not None else "**Max level**"
-            embed.add_field(name=f"{emoji(self.bot, UPGRADE_ICONS[key])} {component} · {effect}",
-                            value=f"Lv {current}/{maximum} · {status}", inline=False)
+            value = f"Lv {current}/{maximum} · {status}"
+            estimate = None
+            if cost is not None:
+                output, xp = forecast({**levels, key: current + 1}, level, network, average)
+                estimate = f"{output:.5g} {unit} · ~{xp:.0f} XP/day"
+                value += f"\nAfter upgrade · {estimate}"
+            parts.append((key, current, maximum, cost, estimate))
+            details.add_field(name=f"{component} · {effect}", value=value, inline=False)
             view.add_upgrade(key, component, cost is None)
-        try:
-            artwork = await asyncio.to_thread(hardware_card, parts)
-        except (OSError, ValueError):
-            logger.exception('Hardware catalog artwork unavailable')
-            artwork = None
-        await send_workshop_art(ctx, embed, artwork, 'dcore-hardware.png',
-                                description='Pixel-art GPU, CPU, RAM and cooling upgrades with levels and prices',
-                                view=view, ephemeral=True)
+        await send_panel(ctx, embed, details, "dcore-hardware.jpg", draw_hardware, ctx.author.display_name,
+                         levels, record, room_decorations(record, progress), parts,
+                         f"{before:.5g} {unit} · ~{before_xp:.0f} XP", suggestion, view=view, ephemeral=True)
 
     # ===== UPGRADE COMMAND =====
     @commands.hybrid_command(name='mine_upgrade', description='Install a mining PC upgrade with NOVO')
@@ -1299,322 +1338,270 @@ class MiningSimulator(commands.Cog):
         embed.add_field(name="Paid", value=f"{cost:,} {pay_symbol}", inline=True)
         await self.send_rig_room(ctx, embed, levels, ephemeral=True)
 
-    # ===== BOOST COMMAND =====
-    @commands.hybrid_command(name='mine_boost', description='Buy a temporary mining boost')
-    async def mine_boost(self, ctx: commands.Context, hours: int):
-        """Buy a temporary boost (1-24 hours)"""
-        if hours < 1 or hours > 24:
-            await ctx.send("❌ Hours must be between 1 and 24!")
-            return
-        
-        user_id = str(ctx.author.id)
-        loop = asyncio.get_event_loop()
-        
-        # Calculate cost: 5 tokens per hour
-        cost = hours * 5
+    async def team_blocks(self, guild_id):
+        key = expedition.team_id(guild_id, datetime.now(timezone.utc).date())
+        row = await asyncio.to_thread(self.bot.db["mine_teams"].find_one, {"_id": key}) or {}
+        return row.get("blocks", 0)
 
-        primary_token = next((t for t in self.tokens if t.get('is_reward_eligible')), None)
-        if not primary_token:
-            await ctx.send("❌ No reward token available!")
+    async def team_status(self, ctx, *, ephemeral=False):
+        blocks = await self.team_blocks(ctx.guild.id) if ctx.guild else None
+        record, progress = await self.room_progress(str(ctx.author.id))
+        embed = discord.Embed(title="DCORE · Server drive",
+                              description=team_text(blocks) if blocks is not None else "Server drives are available in servers only.",
+                              color=GALLERY_COLOR)
+        details = embed.copy()
+        details.add_field(name="Personal boost", value="Use /mine_boost with 1–24 hours for double token rewards. "
+                        "The server XP bonus is free and automatic.")
+        await send_panel(ctx, embed, details, "dcore-server-drive.jpg", draw_server_drive,
+                         getattr(ctx.guild, "name", "Server") if ctx.guild else "Direct messages",
+                         record.get("upgrades") or {}, record, room_decorations(record, progress), blocks,
+                         ephemeral=ephemeral)
+
+    @commands.hybrid_command(name="mine_boost", description="View the server XP drive or buy a personal reward boost")
+    async def mine_boost(self, ctx: commands.Context, hours: int = None):
+        if hours is None:
+            if getattr(ctx, "interaction", None):
+                await ctx.defer()
+            return await self.team_status(ctx)
+        if not 1 <= hours <= 24:
+            return await ctx.send("Hours must be between 1 and 24.")
+        token = next((t for t in self.tokens if t.get("is_reward_eligible")), None)
+        if not token:
+            return await ctx.send("No reward token available.")
+        uid, cost, symbol = str(ctx.author.id), hours * 5, token["symbol"]
+        if not await confirm_purchase(ctx, discord.Embed(title="Extend personal boost?",
+                description=f"Double token rewards for {hours} h · Pay **{cost} {symbol}**. Server XP is free.")):
             return
 
-        # FIX: Atomic deduction — only succeeds if balance >= cost
-        pay_symbol = primary_token['symbol']
-        result = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one_and_update(
-            {'user_id': user_id, pay_symbol: {'$gte': cost}},
-            {'$inc': {pay_symbol: -cost}},
-            return_document=True
-        ))
+        def apply(session):
+            key = {"user_id": uid}
+            old = self.bot.mining_collection.find_one(key, session=session) or {}
+            until = int(max(time.time(), old.get("boost_end_time", 0))) + hours * 3600
+            paid = self.bot.wallets_collection.update_one({**key, symbol: {"$gte": cost}},
+                {"$inc": {symbol: -cost}}, session=session)
+            if not paid.modified_count:
+                raise NFTActionError(f"Not enough {symbol}.")
+            self.bot.mining_collection.update_one(key, {"$set": {"boost_end_time": until,
+                "boost_multiplier": 2}}, upsert=True, session=session)
+            return until
 
-        if not result:
-            await ctx.send(f"❌ Not enough balance! Need {cost} {pay_symbol}")
-            return
-        
-        # Apply boost
-        user_stats = await self.get_user_stats(user_id)
-        user_stats["boost_end_time"] = time.time() + (hours * 3600)
-        user_stats["boost_multiplier"] = 2  # 2x rewards
-        
-        # Save boost to MongoDB immediately
         try:
-            await loop.run_in_executor(None, lambda: self.bot.mining_collection.update_one(
-                {'user_id': user_id},
-                {'$set': {
-                    'boost_end_time': user_stats.get('boost_end_time', 0),
-                    'boost_multiplier': user_stats.get('boost_multiplier', 1),
-                    'total_mined': user_stats.get('total_earnings', 0),
-                    'total_blocks': user_stats.get('total_blocks', 0)
-                }},
-                upsert=True
-            ))
-        except Exception as e:
-            logger.error(f"Error saving boost to MongoDB: {e}")
-        
-        embed = discord.Embed(
-            title="🚀 Mining Boost Activated!",
-            description=f"You now have **{hours} hours** of 2x mining rewards!",
-            color=COLORS['gold']
-        )
-        embed.add_field(name="Cost", value=f"{cost} {primary_token['symbol']}", inline=True)
-        embed.add_field(name="Multiplier", value="2x rewards", inline=True)
-
-        await ctx.send(embed=embed)
+            until = await upgrade_transaction(self.bot.db, apply)
+        except NFTActionError as exc:
+            return await ctx.send(str(exc), ephemeral=True)
+        await ctx.send(f"Double mining rewards until <t:{until}:f> · Paid {cost} {symbol}.", ephemeral=True)
 
     # ===== STATS COMMAND =====
     @commands.hybrid_command(name='mine_stats', description='View your mining statistics')
-    async def mine_stats(self, ctx: commands.Context):
+    async def mine_stats(self, ctx: commands.Context, days: Literal[7, 15, 30] = 7):
         """View detailed mining stats"""
-        user_id = str(ctx.author.id)
-        loop = asyncio.get_event_loop()
-        
-        user_wallet = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one({'user_id': user_id}) or {})
-        user_stats = await self.get_user_stats(user_id)
-        upgrades = user_stats.get("upgrades", {})
-        
-        mining_points = user_wallet.get('mining_points', 0)
-        level = user_wallet.get('level', 1)
-        xp = user_wallet.get('xp', 0)
-        streak = user_stats.get("streak", 0)
-        
-        # Calculate total earnings
-        total_earnings = user_stats.get("total_earnings", 0)
-        
-        embed = discord.Embed(
-            title=f"DCORE · Rig stats for {ctx.author.display_name}",
-            color=WORKSHOP_COLOR
+        if getattr(ctx, "interaction", None):
+            await ctx.defer()
+        if days not in (7, 15, 30):
+            return await ctx.send("Choose 7, 15 or 30 days.")
+
+        uid = str(ctx.author.id)
+        today = datetime.now(timezone.utc).date()
+        wallet, production = await asyncio.gather(
+            asyncio.to_thread(self.bot.wallets_collection.find_one, {"user_id": uid}),
+            asyncio.to_thread(expedition.production_data, self.bot.db, uid, today, days),
         )
-
+        wallet = wallet or {}
+        record, progress = await self.room_progress(uid, wallet)
+        upgrades = record.get("upgrades") or {}
+        mining_points = wallet.get("mining_points", 0)
+        level = wallet.get("level", 1)
+        xp = wallet.get("xp", 0)
+        streak = record.get("streak", 0)
         rank = get_rank(level)
-        rank_info = f"**{rank['name']}** (Level {level})"
-        if rank['title']:
-            rank_info += f"\n{rank['title']}"
 
-        embed.add_field(name="🎖️ Rank", value=rank_info, inline=True)
-        embed.add_field(name="📊 Total Blocks", value=f"{mining_points:,}", inline=True)
-        embed.add_field(name="📈 XP", value=xp, inline=True)
+        bonuses = [f"+{round(rank[key] * 100)}% {label}" for key, label in
+                   (("xp_bonus", "XP"), ("luck_bonus", "Luck")) if rank[key] > 0]
+        bonus_text = " · ".join(bonuses) if bonuses else "None"
+        remaining = max(0, math.ceil(record.get("boost_end_time", 0) - time.time()))
+        boost = None
+        if remaining:
+            hours, minutes = divmod(math.ceil(remaining / 60), 60)
+            boost = f'{record.get("boost_multiplier", 2):g}× rewards · {hours}h {minutes}m remaining'
 
-        rank_bonuses = []
-        if rank['xp_bonus'] > 0:
-            rank_bonuses.append(f"+{int(rank['xp_bonus'] * 100)}% XP")
-        if rank['luck_bonus'] > 0:
-            rank_bonuses.append(f"+{int(rank['luck_bonus'] * 100)}% Luck")
-        rank_bonus_text = ", ".join(rank_bonuses) if rank_bonuses else "None"
+        embed = discord.Embed(title=f"Mining stats · {ctx.author.display_name}", color=GALLERY_COLOR)
+        embed.description = f"{days} days · UTC · Tracking starts with your first expedition block"
+        details = embed.copy()
+        details.add_field(name="Rank", value=f"{rank['name']} · Level {level}", inline=True)
+        details.add_field(name="Total blocks", value=f"{mining_points:,}", inline=True)
+        details.add_field(name="XP", value=f"{xp:,}", inline=True)
+        details.add_field(name="Current streak", value=f"{streak} {'day' if streak == 1 else 'days'}", inline=True)
+        details.add_field(name=f"Daily production · {days} days", value=expedition.production_text(*production), inline=False)
+        details.add_field(name="Rank bonuses", value=bonus_text, inline=True)
+        details.add_field(name="Installed hardware", value=hardware_loadout(upgrades), inline=False)
+        if boost:
+            details.add_field(name="Active boost", value=boost, inline=False)
 
-        embed.add_field(name="🔥 Current Streak", value=f"{streak} days", inline=True)
-        embed.add_field(name="💰 Total Earned", value=f"{total_earnings:.4f}", inline=True)
-        embed.add_field(name="⚡ Rank Bonuses", value=rank_bonus_text, inline=True)
-        
-        embed.add_field(name="Installed hardware", value=hardware_loadout(upgrades), inline=False)
+        start, values, tokens = production
+        daily = " · ".join(f"{start + timedelta(days=i):%d %b} {value}" for i, value in enumerate(values))
+        rewards = " · ".join(f"{count:.6g} {symbol}" for symbol, count in sorted(tokens.items())) or "No rewards"
+        alt = (f"{rank['name']} · Level {level} · {mining_points:,} lifetime blocks · {xp:,} XP · Streak: {streak} days. "
+               f"Blocks per day (UTC): {daily}. Rewards: {rewards}.")
 
-        # Check boost
-        if user_stats.get("boost_end_time", 0) > time.time():
-            remaining = int(user_stats["boost_end_time"] - time.time())
-            hours = remaining // 3600
-            minutes = (remaining % 3600) // 60
-            embed.add_field(name="🚀 Active Boost", value=f"{hours}h {minutes}m remaining (2x)", inline=False)
-        
-        await ctx.send(embed=embed)
+        try:
+            art = await asyncio.to_thread(draw_mining_stats, ctx.author.display_name, level, rank["name"],
+                                          mining_points, xp, streak, upgrades, record,
+                                          room_decorations(record, progress), production, bonus_text, boost)
+        except (OSError, ValueError):
+            logger.exception("Could not render mining stats")
+            art = None
+
+        view = period_controls(View(timeout=180), ctx.author.id, self.mine_stats, days,
+                               [(n, f"{n} days") for n in (7, 15, 30)], replace_attachments=True)
+        await send_workshop_art(ctx, embed, art, "dcore-mine-stats.jpg", description=alt[:1024],
+                                fallback_embed=details, view=view)
 
     # ===== COMPARE COMMAND =====
     @commands.hybrid_command(name='mine_compare', description='Compare mining stats with others')
     async def mine_compare(self, ctx: commands.Context, user: discord.Member = None):
-        """Compare mining stats with another user"""
-        target_user = user if user else ctx.author
-        
-        loop = asyncio.get_event_loop()
-        
-        # Get both users' stats
-        user1_id = str(ctx.author.id)
-        user2_id = str(target_user.id)
-        
-        user1_wallet = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one({'user_id': user1_id}))
-        user2_wallet = await loop.run_in_executor(None, lambda: self.bot.wallets_collection.find_one({'user_id': user2_id}))
+        if getattr(ctx, "interaction", None):
+            await ctx.defer()
+        await self.show_comparison(ctx, user or ctx.author)
 
-        user1_stats = await self.get_user_stats(user1_id)
-        user2_stats = await self.get_user_stats(user2_id)
-        
-        # Get values
-        def get_stats(wallet, stats):
-            return {
-                "blocks": wallet.get('mining_points', 0),
-                "level": wallet.get('level', 1),
-                "streak": stats.get("streak", 0),
-            }
-        
-        stats1 = get_stats(user1_wallet, user1_stats)
-        stats2 = get_stats(user2_wallet, user2_stats)
-        
-        embed = discord.Embed(
-            title="📊 Mining Comparison",
-            description=f"**{ctx.author.display_name}** vs **{target_user.display_name}**",
-            color=COLORS['primary']
-        )
-        
-        # Blocks
-        s1_blocks = "⭐" if stats1["blocks"] > stats2["blocks"] else ""
-        s2_blocks = "⭐" if stats2["blocks"] > stats1["blocks"] else ""
-        embed.add_field(
-            name="⛏️ Total Blocks",
-            value=f"{ctx.author.display_name}: {stats1['blocks']:,} {s1_blocks}\n{target_user.display_name}: {stats2['blocks']:,} {s2_blocks}",
-            inline=False
-        )
-        
-        # Level
-        s1_level = "⭐" if stats1["level"] > stats2["level"] else ""
-        s2_level = "⭐" if stats2["level"] > stats1["level"] else ""
-        embed.add_field(
-            name="⭐ Level",
-            value=f"{ctx.author.display_name}: {stats1['level']} {s1_level}\n{target_user.display_name}: {stats2['level']} {s2_level}",
-            inline=False
-        )
-        
-        # Streak
-        s1_streak = "🔥" if stats1["streak"] > stats2["streak"] else ""
-        s2_streak = "🔥" if stats2["streak"] > stats1["streak"] else ""
-        embed.add_field(
-            name="🔥 Streak",
-            value=f"{ctx.author.display_name}: {stats1['streak']} days {s1_streak}\n{target_user.display_name}: {stats2['streak']} days {s2_streak}",
-            inline=False
-        )
-        
-        await ctx.send(embed=embed)
+    async def show_comparison(self, ctx, target, *, ephemeral=False):
+        async def load(member):
+            uid = str(member.id)
+            wallet = await asyncio.to_thread(self.bot.wallets_collection.find_one, {"user_id": uid}) or {}
+            record, progress = await self.room_progress(uid, wallet)
+            return wallet, record, progress
+
+        first, second, network = await asyncio.gather(load(ctx.author), load(target), self.get_reward_multiplier())
+        embed = discord.Embed(title="DCORE · Mining comparison", color=GALLERY_COLOR)
+        embed.set_footer(text="24h continuous operation · Includes average lucky blocks · Excludes boosts and streak bonuses")
+        details = embed.copy()
+        players = []
+        for member, (wallet, record, _) in ((ctx.author, first), (target, second)):
+            level = wallet.get("level", 1)
+            blocks = wallet.get("mining_points", 0)
+            streak = record.get("streak", 0)
+            parts = record.get("upgrades") or {}
+            output, xp = forecast(parts, level, network, 1)
+            efficiency = f"{UPGRADES['efficiency']['effect'](parts.get('efficiency', 0)):.0%}"
+            cooldown = UPGRADES["speed"]["effect"](parts.get("speed", 0)) / 60
+            suggestion = suggested_part(parts, level, network)
+            hardware = [(component, parts.get(key, 0), UPGRADES[key]["max_level"])
+                        for key, (component, _, _, _) in HARDWARE.items()]
+            players.append((member.display_name, level, blocks, streak, hardware,
+                            efficiency, cooldown, output, xp, suggestion))
+            lines = " · ".join(f"{part} Lv {current}/{cap}" for part, current, cap in hardware)
+            details.add_field(name=member.display_name, value=(
+                f"Level {level} · {blocks:,} blocks · {streak} day streak\n{lines}\n"
+                f"{efficiency} efficiency · {cooldown:g} min cooldown\n"
+                f"~{output:.1f} base rewards/day · ~{xp:.0f} XP/day\nNext · {suggestion}"
+            ), inline=True)
+        _, record, progress = first
+        await send_panel(ctx, embed, details, "dcore-comparison.jpg", draw_comparison,
+                         ctx.author.display_name, record, room_decorations(record, progress), players,
+                         ephemeral=ephemeral)
 
     # ===== STREAK COMMAND =====
     @commands.hybrid_command(name='mine_streak', description='View your mining streak')
     async def mine_streak(self, ctx: commands.Context):
-        """View mining streak info"""
-        user_id = str(ctx.author.id)
-        stats = await self.get_user_stats(user_id)
-        
-        streak = stats.get("streak", 0)
-        last_mine = stats.get("last_mine_date")
-        
-        embed = discord.Embed(
-            title=f"🔥 Mining Streak - {streak} Days",
-            color=COLORS['gold']
-        )
-        
-        if last_mine:
-            embed.add_field(name="Last Mined", value=last_mine, inline=True)
-        
-        streak_tiers = [
-            (365, "100% XP", "2x XP forever"),
-            (100, "50% XP", "Legendary streak"),
-            (60, "35% XP", "Diamond streak"),
-            (30, "20% XP", "Monthly streak"),
-            (14, "15% XP", "Two-week streak"),
-            (7, "10% XP", "Weekly streak"),
-            (3, "5% XP", "Getting started"),
-        ]
+        if getattr(ctx, "interaction", None):
+            await ctx.defer()
+        record, progress = await self.room_progress(str(ctx.author.id))
+        streak = record.get("streak", 0)
+        shields = record.get("shields", 0)
+        last_mined = record.get("last_mine_date") or "No blocks yet"
+        bonus = round((expedition.streak_factor(streak) - 1) * 100)
+        milestone = next(((days, round((factor - 1) * 100))
+                          for days, factor in expedition.STREAK_TIERS if days > streak), None)
 
-        current_bonus = "0%"
-        for threshold, bonus_label, _ in streak_tiers:
-            if streak >= threshold:
-                current_bonus = bonus_label
-                break
-
-        embed.add_field(name="Current Bonus", value=current_bonus, inline=True)
-
-        milestones = {
-            3: "📅 3 days - 5% XP bonus",
-            7: "📅 7 days - 10% XP bonus",
-            14: "📅 14 days - 15% XP bonus",
-            30: "📅 30 days - 20% XP bonus",
-            60: "📅 60 days - 35% XP bonus",
-            100: "📅 100 days - 50% XP bonus",
-            365: "📅 365 days - 100% XP bonus",
-        }
-
-        next_milestone = None
-        for m in sorted(milestones.keys()):
-            if m > streak:
-                next_milestone = milestones[m]
-                break
-
-        if next_milestone:
-            embed.add_field(name="Next Milestone", value=next_milestone, inline=False)
-        else:
-            embed.add_field(name="Next Milestone", value="🏆 Max streak reached!", inline=False)
-        
-        await ctx.send(embed=embed)
+        embed = discord.Embed(title="DCORE · Mining streak", color=GALLERY_COLOR)
+        details = embed.copy()
+        details.add_field(name="Current streak", value=f"{streak} {'day' if streak == 1 else 'days'}", inline=True)
+        details.add_field(name="XP bonus", value=f"+{bonus}%", inline=True)
+        details.add_field(name="Last mined", value=last_mined, inline=True)
+        details.add_field(name="Streak shields", value=f"**{shields}/3** · Covers one missed UTC day. "
+                          "Earn one every 7 streak days, find one in a chest or craft one for 5 workshop credits.",
+                          inline=False)
+        details.add_field(name="Next milestone",
+                          value=f"{milestone[0]} days · +{milestone[1]}% XP" if milestone else "Maximum milestone reached.",
+                          inline=False)
+        await send_panel(ctx, embed, details, "dcore-streak.jpg", draw_streak, ctx.author.display_name,
+                         record.get("upgrades") or {}, record, room_decorations(record, progress),
+                         streak, shields, last_mined, bonus, milestone)
 
     # ===== LEADERBOARD COMMAND =====
+    async def leaderboard_name(self, guild, user_id):
+        fallback = f"User#{user_id}" if user_id else "Unknown miner"
+        try:
+            member_id = int(user_id)
+        except (TypeError, ValueError):
+            return fallback
+        member = guild.get_member(member_id) if isinstance(guild, discord.Guild) else None
+        user = member or self.bot.get_user(member_id)
+        if user is not None:
+            return " ".join(user.display_name.split()) or fallback
+
+        cached = self.leaderboard_names.get(member_id)
+        if cached and cached[1] > time.monotonic():
+            return cached[0]
+        try:
+            user = await asyncio.wait_for(self.bot.fetch_user(member_id), timeout=3)
+        except discord.NotFound:
+            self.leaderboard_names[member_id] = (fallback, time.monotonic() + 300)
+            return fallback
+        except (discord.HTTPException, TimeoutError):
+            return fallback
+        name = " ".join(user.display_name.split()) or fallback
+        self.leaderboard_names[member_id] = (name, time.monotonic() + 900)
+        return name
+
     @commands.hybrid_command(name='mine_leaderboard', description='🏆 View top miners')
-    async def mine_leaderboard(self, ctx: commands.Context):
-        """View the mining leaderboard"""
-        await ctx.defer()
-        
-        # Get top miners from database
-        loop = asyncio.get_event_loop()
-        top_miners = await loop.run_in_executor(
-            None,
-            lambda: list(self.bot.wallets_collection.find(
-                {'mining_points': {'$gt': 0}}
-            ).sort('mining_points', -1).limit(200))
-        )
-        
+    async def mine_leaderboard(self, ctx: commands.Context,
+                               period: Literal["week", "month", "season", "all"] = "all"):
+        if getattr(ctx, "interaction", None):
+            await ctx.defer()
+        today = datetime.now(timezone.utc).date()
+        if period == "all":
+            top_miners = await asyncio.to_thread(lambda: list(self.bot.wallets_collection.find(
+                {"mining_points": {"$gt": 0}}, {"user_id": 1, "mining_points": 1, "level": 1}
+            ).sort([("mining_points", -1), ("user_id", 1)]).limit(200)))
+            caption = "All time"
+        else:
+            top_miners = await asyncio.to_thread(expedition.standings, self.bot.db, period, today)
+            caption = f"{period.title()} · since {expedition.period_start(period, today)} UTC"
+            if period == "season":
+                caption += f" · Q{(today.month - 1) // 3 + 1}"
+
+        def periods(view):
+            return period_controls(view, ctx.author.id, self.mine_leaderboard, period,
+                                   [("week", "Week"), ("month", "Month"), ("season", "Season"), ("all", "All time")],
+                                   replace_attachments=True)
+
         if not top_miners:
-            await ctx.send("❌ No miners found yet. Be the first to mine!")
+            embed = discord.Embed(title="Mining leaderboard", color=GALLERY_COLOR,
+                                  description=f"{caption}\nNo blocks recorded for this period.")
+            await ctx.send(embed=embed, view=periods(View(timeout=180)))
             return
 
         total_miners = len(top_miners)
         per_page = 10
-        total_pages = max(1, (total_miners + per_page - 1) // per_page)
+        total_pages = (total_miners + per_page - 1) // per_page
+        global_stats = await asyncio.to_thread(self.bot.mining_collection.find_one, {"_id": "global_stats"})
+        network_height = global_stats.get("total_blocks", 0) if global_stats else 0
 
-        global_stats = await loop.run_in_executor(
-            None,
-            lambda: self.bot.mining_collection.find_one({'_id': 'global_stats'})
-        )
-        network_height = global_stats.get('total_blocks', 0) if global_stats else 0
-
-        medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
-
-        def page_fn(page):
+        async def page_fn(page):
             start = page * per_page
-            chunk = top_miners[start:start + per_page]
-
-            embed = discord.Embed(
-                title="🏆 MINING LEADERBOARD",
-                description=f"Top miners on DTEMPEST Chain • Page {page + 1}/{total_pages}",
-                color=discord.Color.gold(),
-                timestamp=datetime.now(timezone.utc)
+            miners = top_miners[start:start + per_page]
+            names = await asyncio.gather(
+                *(self.leaderboard_name(ctx.guild, miner.get("user_id", "")) for miner in miners)
             )
-            embed.set_thumbnail(url="https://i.ibb.co/dYL5x5k/logo.png")
+            rows = []
+            for position, (miner, name) in enumerate(zip(miners, names), start=start + 1):
+                blocks = miner.get("mining_points", 0)
+                level = miner.get("level", 1)
+                rows.append((position, name, blocks, level, get_rank(level)["name"]))
+            return await leaderboard_page(rows, caption, page, total_pages, total_miners, network_height)
 
-            leaderboard_text = ""
-            for idx, miner in enumerate(chunk, start=start):
-                user_id = miner.get('user_id', '')
-                blocks = miner.get('mining_points', 0)
-                level = miner.get('level', 1)
-
-                user = None
-                try:
-                    user = self.bot.get_user(int(user_id)) if user_id else None
-                except (TypeError, ValueError):
-                    pass
-                username = user.display_name if user else f"User#{user_id}"
-
-                rank = get_rank(level)
-                rank_title = f" {rank['title']}" if rank['title'] else ""
-                medal = medals[idx] if idx < len(medals) else f"**{idx + 1}.**"
-                leaderboard_text += f"{medal} **{username}**{rank_title}\n"
-                leaderboard_text += f" 📊 {blocks:,} blocks | Level {level} ({rank['name']})\n\n"
-
-            embed.add_field(
-                name="⛏️ Top Miners",
-                value=leaderboard_text or "No miners found.",
-                inline=False
-            )
-            embed.set_footer(text=f"Page {page + 1}/{total_pages} • {total_miners} total miners • Network Height: #{network_height:,}")
-            return embed, total_pages
-
-        from tools.pagination import PaginatedEmbedView
-        embed, _ = page_fn(0)
-        if total_pages <= 1:
-            await ctx.send(embed=embed)
-        else:
-            view = PaginatedEmbedView(ctx.author, page_fn, total_pages=total_pages)
-            await ctx.send(embed=embed, view=view)
+        view = MiningLeaderboardView(ctx.author, page_fn, total_pages) if total_pages > 1 else View(timeout=180)
+        await send_leaderboard(ctx.send, await page_fn(0), periods(view))
 
     @tasks.loop(seconds=120)
     async def check_mining_time(self):

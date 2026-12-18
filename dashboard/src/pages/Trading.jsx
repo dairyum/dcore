@@ -387,7 +387,7 @@ export default function Trading() {
             <div style={{ marginTop: 16, paddingTop: 16, borderTop: '1px solid var(--border-dim)' }}>
               <div className="panel-title"><i className="fas fa-bolt"></i> QUICK SWAP PAIRS</div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(140px,1fr))', gap: 8 }}>
-                {[{ from: 'WAX', to: 'DTEM', chain: 'wax' }, { from: 'WAX', to: 'SHIT', chain: 'wax' }, { from: 'BNB', to: 'WAX', chain: 'bnb' }, { from: 'MATIC', to: 'WAX', chain: 'polygon' }].map((pair, i) => (
+                {[{ from: 'WAX', to: 'NOVO', chain: 'wax' }, { from: 'WAX', to: 'SHIT', chain: 'wax' }, { from: 'BNB', to: 'WAX', chain: 'bnb' }, { from: 'MATIC', to: 'WAX', chain: 'polygon' }].map((pair, i) => (
                   <button key={i} onClick={() => { const f = tokens.find(t => t.symbol === pair.from && t.blockchain === pair.chain); const t = tokens.find(x => x.symbol === pair.to && x.blockchain === pair.chain); if (f) handleFromTokenChange(f); if (t) handleToTokenChange(t); setFromChain(pair.chain); setToChain(pair.chain); }} className="btn-secondary" style={{ padding: '10px 12px', fontSize: 12, justifyContent: 'center' }}>
                     {pair.from} → {pair.to}
                   </button>

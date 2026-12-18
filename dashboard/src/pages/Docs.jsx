@@ -102,7 +102,7 @@ export default function Docs() {
   return (
     <>
       <div className="page-hero">
-        <h1 className="page-title">DOCUMENTATION</h1>
+        <h1 className="page-title">Documentation</h1>
         <p className="page-subtitle">
           What every command does, what it's for, and — for the ones backed by an
           external service — exactly what that service is.
@@ -111,7 +111,7 @@ export default function Docs() {
 
       <section style={{ marginBottom: 36 }}>
         <div className="section-header">
-          <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-plug"></i></div>
+          <div className="section-icon" style={{ background: '#e7bd8815', color: 'var(--gold)' }}><i className="fas fa-plug"></i></div>
           <div className="section-title">POWERED BY</div>
           <div className="section-desc">WHAT'S ACTUALLY RUNNING UNDER THE HOOD</div>
         </div>

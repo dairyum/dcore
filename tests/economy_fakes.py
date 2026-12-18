@@ -40,6 +40,8 @@ def matches(row, query):
             for op, target in wanted.items():
                 if op == '$exists' and (value is not MISSING) != target:
                     return False
+                if op == '$nin' and value in target:
+                    return False
                 if op == '$ne' and value == target:
                     return False
                 if op == '$in' and value not in target:
@@ -70,6 +72,9 @@ class Collection:
 
     def find(self, query=None, projection=None, **kwargs):
         return Cursor([deepcopy(row) for row in self.docs.values() if matches(row, query or {})])
+
+    def count_documents(self, query):
+        return len(self.find(query))
 
     def find_one(self, query, projection=None, **kwargs):
         return next(iter(self.find(query)), None)

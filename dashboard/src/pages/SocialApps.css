@@ -53,4 +53,3 @@ body.obs-source::before, body.obs-source::after { display: none !important; }
 .tg-notice { border: 1px solid #80619d; border-radius: 18px; padding: 20px; background: #281e39; }
 .tg-notice h1 { font-size: 22px; }
 @media (max-width: 550px) { .obs-alert { padding: 22px 38px 22px 90px; inset-inline: 12px; width: calc(100vw - 24px); } .obs-mascot { width: 65px; height: 85px; left: 12px; top: 25px; } .obs-kicker { font-size: 13px; } .obs-copy p { font-size: 19px; } }
-@media (prefers-reduced-motion: reduce) { .obs-alert, .obs-timer { animation: none; } }

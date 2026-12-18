@@ -88,7 +88,7 @@ class Provider:
             self.resume_at = max(self.resume_at, self.clock() + max(delay, 30))
 
     @asynccontextmanager
-    async def request(self, session, method, url, **kwargs):
+    async def request(self, session, method, url, *, attempt=False, **kwargs):
         self.reject_if_paused()
         async with self.work.slot():
             self.reject_if_paused()
@@ -119,7 +119,8 @@ class Provider:
             finally:
                 if probe:
                     self.probing = False
-                runtime_metrics.observe(f"provider.{self.name}", self.clock() - started, failed)
+                prefix = "attempt" if attempt else "provider"
+                runtime_metrics.observe(f"{prefix}.{self.name}", self.clock() - started, failed)
 
 
 _PROVIDERS = WeakKeyDictionary()

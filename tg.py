@@ -612,7 +612,7 @@ class TelegramBotService:
                 chat_id,
                 "ℹ️ <b>Usage:</b> <code>/airdrop &lt;amount&gt; &lt;token&gt; &lt;duration&gt;</code>\n"
                 "Duration is Xs, Xm or Xh (e.g. 10s, 5m, 2h).\n"
-                "Example: <code>/airdrop 100 DTEM 5m</code>"
+                "Example: <code>/airdrop 100 NOVO 5m</code>"
             )
             return
 
@@ -905,7 +905,7 @@ class TelegramBotService:
                         "• <code>/balance</code> - View multi-chain balances and USD value\n"
                         "• <code>/deposit [token]</code> - Get your deposit address\n"
                         "• <code>/mine</code> - Mine crypto (cooldown depends on your speed upgrade)\n"
-                        "• <code>/airdrop &lt;amount&gt; &lt;token&gt; &lt;duration&gt;</code> - Start an airdrop (e.g. 100 DTEM 5m)\n"
+                        "• <code>/airdrop &lt;amount&gt; &lt;token&gt; &lt;duration&gt;</code> - Start an airdrop (e.g. 100 NOVO 5m)\n"
                         "• <code>/link &lt;code&gt;</code> - Link with Discord\n"
                     )
 

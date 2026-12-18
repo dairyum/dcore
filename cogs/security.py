@@ -1,3 +1,4 @@
+import asyncio
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -15,7 +16,7 @@ except ImportError:
 class Moderation(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.warnings = {}
+        self.warning_log = {}
 
     # Hybrid purge command
     @commands.hybrid_command(
@@ -67,13 +68,14 @@ class Moderation(commands.Cog):
     )
     @commands.has_permissions(ban_members=True)
     async def unban(self, ctx: commands.Context, *, member_name: str):
-        banned_users = await ctx.guild.bans()
+        banned_users = ctx.guild.bans()
         member_name, member_discriminator = member_name.split('#')
 
-        for ban_entry in banned_users:
+        async for ban_entry in banned_users:
             user = ban_entry.user
             if user.name == member_name and user.discriminator == member_discriminator:
                 await ctx.guild.unban(user)
+                ctx.audit_target = user.id
                 await ctx.send(embed=discord.Embed(
                     title="Unban",
                     description=f"✅ User {user.mention} has been unbanned.",
@@ -81,6 +83,7 @@ class Moderation(commands.Cog):
                 )
                 return
 
+        ctx.audit_skipped = True
         await ctx.send(f"❌ User {member_name} not found in ban list.")
 
     # Hybrid mute command
@@ -121,8 +124,41 @@ class Moderation(commands.Cog):
         else:
             await ctx.send(f"❌ User {member.mention} is not muted.")
 
+    @commands.hybrid_group(name="server_stats", fallback="compare", description="Compare activity, retention and growth")
+    @commands.guild_only()
+    @commands.has_guild_permissions(manage_guild=True)
+    async def server_stats(self, ctx, days: int = 7):
+        from tools.admin_insights import compare
+        if not 1 <= days <= 30:
+            return await ctx.send("Choose 1–30 days.", ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        await ctx.send(embed=await asyncio.to_thread(compare, self.bot.db, ctx.guild.id, days), ephemeral=True)
+
+    @server_stats.command(name="info", description="Show server information")
+    @commands.guild_only()
+    async def show_info(self, ctx):
+        await self.serverinfo(ctx)
+
+    @commands.hybrid_group(name="security", fallback="history", description="Private activity or server configuration history")
+    async def security(self, ctx, server: bool = False):
+        from tools.admin_insights import history
+        if not ctx.interaction:
+            return await ctx.send("Use /security history for private delivery.")
+        if server and (not ctx.guild or not ctx.author.guild_permissions.administrator):
+            return await ctx.send("Server administrators only.", ephemeral=True)
+        await ctx.defer(ephemeral=True)
+        content = await asyncio.to_thread(history, self.bot.db, ctx.author.id, getattr(ctx.guild, "id", None), server)
+        await ctx.send(embed=discord.Embed(title=("Server changes" if server else "Your operations") + " · UTC",
+                       description=content, color=0x4278D4), ephemeral=True)
+
+    @security.command(name="warnings", description="Show warnings for a member")
+    @commands.guild_only()
+    @commands.has_permissions(administrator=True)
+    async def show_warnings(self, ctx, member: discord.Member):
+        await self.warnings(ctx, member)
+
     # Hybrid serverinfo command
-    @commands.hybrid_command(
+    @commands.command(
         name="serverinfo",
         description="📊 Show detailed server statistics and analytics."
     )
@@ -250,9 +286,9 @@ class Moderation(commands.Cog):
     )
     @commands.has_permissions(administrator=True)
     async def warn(self, ctx: commands.Context, member: discord.Member, *, reason=None):
-        if member.id not in self.warnings:
-            self.warnings[member.id] = []
-        self.warnings[member.id].append(reason)
+        if (ctx.guild.id, member.id) not in self.warning_log:
+            self.warning_log[ctx.guild.id, member.id] = []
+        self.warning_log[ctx.guild.id, member.id].append(reason)
         await ctx.send(embed=discord.Embed(
             title="Warning",
             description=f"⚠️ {member.mention} has been warned for: {reason}.",
@@ -260,25 +296,23 @@ class Moderation(commands.Cog):
         )
 
     # Hybrid warnings command
-    @commands.hybrid_command(
+    @commands.command(
         name="warnings",
         description="Show warnings for a specific user."
     )
     @commands.has_permissions(administrator=True)
     async def warnings(self, ctx: commands.Context, member: discord.Member):
-        if member.id in self.warnings:
-            warn_list = '\n'.join(f"{idx+1}. {warn}" for idx, warn in enumerate(self.warnings[member.id]))
+        if (ctx.guild.id, member.id) in self.warning_log:
+            warn_list = '\n'.join(f"{idx+1}. {warn}" for idx, warn in enumerate(self.warning_log[ctx.guild.id, member.id]))
             await ctx.send(embed=discord.Embed(
                 title=f"Warnings for {member.display_name}",
                 description=warn_list,
-                color=discord.Color.orange())
-            )
+                color=discord.Color.orange()), ephemeral=True)
         else:
             await ctx.send(embed=discord.Embed(
                 title="No Warnings",
                 description=f"{member.mention} has no warnings.",
-                color=discord.Color.green())
-            )
+                color=discord.Color.green()), ephemeral=True)
 
 # Setup the cog
 async def setup(bot):

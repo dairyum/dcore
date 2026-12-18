@@ -185,7 +185,8 @@ def read_snapshot(db, specs, since):
             key = network_name(entry["_id"]["network"]), str(entry["_id"]["token"]).upper()
             pending_by_asset[key] += entry["count"]
 
-        receipts = list(receipt_col.find({"created": {"$gte": since}, "status": {"$in": list(STATES)}},
+        receipts = list(receipt_col.find({"created": {"$gte": since}, "status": {"$in": list(STATES)},
+                                         "reversed_by": {"$exists": False}},
             {"network": 1, "token": 1, "kind": 1, "amount": 1, "status": 1, "tx_id": 1, "user_id": 1},
             session=session).sort("created", -1).limit(250))
         for row in receipts:

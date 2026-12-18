@@ -167,7 +167,7 @@ class BotBalanceCommands(commands.Cog):
     @commands.has_permissions(administrator=True)
     async def addbot(self, ctx: commands.Context, amount: float, token: str):
         """Add tokens to the bot’s balance from the user’s balance.
-        Usage: .addbot 100 DTEM
+        Usage: .addbot 100 NOVO
         """
         user_id = str(ctx.author.id)
         token_sym = token.upper()

@@ -32,7 +32,7 @@ POLLINATIONS_API_URL = "https://gen.pollinations.ai/image/"
 # something or has a cooldown). Both are env-configurable so the actual price
 # can be tuned to match real Pollinations billing.
 IMAGINE_COOLDOWN_SECONDS = int(os.getenv("IMAGINE_COOLDOWN_SECONDS", "30"))
-PAID_MODEL_COST_TOKEN = os.getenv("IMAGINE_PAID_COST_TOKEN", "DTEM")
+PAID_MODEL_COST_TOKEN = os.getenv("IMAGINE_PAID_COST_TOKEN", "NOVO")
 PAID_MODEL_COST = float(os.getenv("IMAGINE_PAID_COST", "20"))
 
 TEMPESTVI_MODELS = [

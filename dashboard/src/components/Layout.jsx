@@ -1,37 +1,73 @@
 import { useState, useRef, useEffect } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { DISCORD_INVITE, PARENT_BRAND, SUPPORT_SERVER, TOPGG_URL } from '../data/config'
 import { useAuth } from '../hooks/AuthContext'
-import { useDtemPrice } from '../hooks/useDtemPrice'
+import { useNovoPrice } from '../hooks/useNovoPrice'
 import { ConnectWalletButton } from './WalletConnectModal'
 
 const NAV_GROUPS = [
-  { label: 'Account', icon: 'fa-wallet', items: [
-    { to: '/dashboard', label: 'Overview', icon: 'fa-chart-pie' },
-    { to: '/dashboard#wallet', label: 'Wallet', icon: 'fa-wallet' },
-    { to: '/dashboard#activity', label: 'Activity', icon: 'fa-clock' },
-  ] },
-  { label: 'NFTs', icon: 'fa-images', items: [
-    { to: '/nfts', label: 'Inventory', icon: 'fa-images' },
-    { to: '/nfts#stores', label: 'Stores', icon: 'fa-store' },
-    { to: '/nfts#raffles', label: 'Raffles', icon: 'fa-ticket' },
-  ] },
-  { label: 'Community', icon: 'fa-users', items: [
-    { to: '/commands', label: 'Commands', icon: 'fa-terminal' },
-    { to: '/server-settings', label: 'Server settings', icon: 'fa-sliders' },
-    { to: '/support', label: 'Support', icon: 'fa-life-ring' },
-    { to: '/status', label: 'Status', icon: 'fa-signal' },
-    { to: '/mining', label: 'Mining', icon: 'fa-hammer' },
-    { to: '/leaderboards', label: 'Leaderboards', icon: 'fa-trophy' },
-  ] },
-]
+  ['Workspace', [['/', 'Overview', 0], ['/dashboard', 'My dashboard', 9], ['/dashboard#wallet', 'Wallet', 1], ['/dashboard#activity', 'Activity', 11]]],
+  ['Explore', [['/mining', 'Mining', 2], ['/nfts', 'My NFTs', 3], ['/nfts/market', 'NFT market', 3], ['/leaderboards', 'Leaderboards', 4], ['/commands', 'Commands', 5]]],
+  ['Resources', [['/server-settings', 'Server settings', 7], ['/docs', 'Documentation', 6], ['/support', 'Support', 12], ['/status', 'System status', 8]]],
+].map(([label, links]) => ({ label, items: links.map(([to, label, icon]) => ({to, label, icon})) }))
+
+const pages = [...NAV_GROUPS.flatMap(group => group.items),
+  {to:'/nfts#raffles',label:'NFT raffles',icon:4},
+  {to:'/scammers',label:'Scam alerts',icon:10}, {to:'/changelog',label:'Changelog',icon:6}]
+
+export function Glyph({ index }) {
+  return <span aria-hidden="true" className="orbit-glyph" style={{backgroundPosition:
+    (index % 4 * 100/3) + '% ' + (Math.floor(index / 4) * 100/3) + '%' }} />
+}
+
+function Launcher() {
+  const dialog = useRef(null)
+  const navigate = useNavigate()
+  const [query, setQuery] = useState('')
+  const matches = pages.filter(item => item.label.toLowerCase().includes(query.toLowerCase().trim()))
+  function open() {
+    setQuery('')
+    dialog.current.showModal()
+    dialog.current.querySelector('input').focus()
+  }
+  useEffect(() => {
+    function shortcut(event) {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        open()
+      }
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [])
+  const commandUrl = '/commands?q=' + encodeURIComponent(query.trim().replace(/^\//, ''))
+  return <>
+    <button className="orbit-search" onClick={open} aria-label="Search pages and commands">
+      <Glyph index={13}/><span>Search pages and commands</span><kbd>Ctrl K</kbd>
+    </button>
+    <dialog ref={dialog} className="orbit-dialog" aria-label="Search" onClick={e => {
+      if (e.target === dialog.current) dialog.current.close()
+    }}>
+      <div>
+        <form onSubmit={e => { e.preventDefault(); dialog.current.close(); navigate(matches[0]?.to || commandUrl) }}>
+          <input type="search" aria-label="Find a page or command" value={query} placeholder="Search pages or type /command"
+            onChange={e => setQuery(e.target.value)} />
+          <button type="button" onClick={() => dialog.current.close()}>Esc</button>
+        </form>
+        {matches.map(item => <Link key={item.to} to={item.to} onClick={() => dialog.current.close()}>
+          <Glyph index={item.icon}/>{item.label}</Link>)}
+        <Link to={commandUrl} onClick={() => dialog.current.close()}><Glyph index={5}/>Search commands {query}</Link>
+      </div>
+    </dialog>
+  </>
+}
 
 function TaskLink({ item, location, onClick, section = false }) {
   const active = section ? item.to.split('#')[0] === location.pathname : item.to === location.pathname + location.hash
   return (
     <Link to={item.to} className={`task-link${active ? ' active' : ''}`}
       aria-current={active ? (location.hash && !section ? 'location' : 'page') : undefined} onClick={onClick}>
-      <i className={`fas ${item.icon}`} aria-hidden="true" /><span>{item.label}</span>
+      <Glyph index={item.icon} /><span>{item.label}</span>
     </Link>
   )
 }
@@ -147,14 +183,13 @@ export default function Layout() {
   const { user, loading } = useAuth()
   const isAdmin = user?.is_admin === true
   const location = useLocation()
-  const desktopNav = useRef(null)
   const mobileToggle = useRef(null)
   const mobileDrawer = useRef(null)
   const toolsItems = isAdmin && !loading ? [...AUTH_NAV, ...ADMIN_NAV] : []
   const year = new Date().getFullYear()
-  const { price: dtemPrice, change24: dtemChange } = useDtemPrice()
-  const dtemChangeClass = (dtemChange ?? 0) >= 0 ? 'up' : 'down'
-  const dtemChangeStr = `${(dtemChange ?? 0) >= 0 ? '+' : ''}${(dtemChange ?? 0).toFixed(1)}%`
+  const { price: novoPrice, change24: novoChange, live } = useNovoPrice()
+  const novoChangeClass = (novoChange ?? 0) >= 0 ? 'up' : 'down'
+  const novoChangeStr = `${(novoChange ?? 0) >= 0 ? '+' : ''}${(novoChange ?? 0).toFixed(1)}%`
 
   useEffect(() => {
     if (!mobileOpen) return undefined
@@ -183,16 +218,6 @@ export default function Layout() {
   }, [])
 
   useEffect(() => {
-    const close = event => {
-      if (!desktopNav.current?.contains(event.target)) {
-        desktopNav.current?.querySelectorAll('details[open]').forEach(item => { item.open = false })
-      }
-    }
-    document.addEventListener('pointerdown', close)
-    return () => document.removeEventListener('pointerdown', close)
-  }, [])
-
-  useEffect(() => {
     const id = location.hash.slice(1)
     if (!id) {
       window.scrollTo(0, 0)
@@ -213,57 +238,35 @@ export default function Layout() {
   }, [location.key, location.hash])
 
   return (
-    <>
-      <div className="bg-particles" aria-hidden="true">
-        <div className="bg-grid" />
-        <div className="bg-orb bg-orb-one" />
-        <div className="bg-orb bg-orb-two" />
-        <div className="bg-noise" />
-      </div>
-      <header className="main-header">
-        <div className="header-inner">
-          <div className="header-left">
-        <a href="/" className="logo-link" onClick={() => setMobileOpen(false)}>
-          <img src="/logo.png" alt="DCORE" className="logo-img" />
-          <div className="logo-text">
-            <span className="logo-title">DCORE</span>
-            <span className="logo-sub">{PARENT_BRAND}</span>
-          </div>
-        </a>
-          </div>
-        <nav ref={desktopNav} className="header-nav task-nav" aria-label="Main navigation">
-          {NAV_GROUPS.map(group => (
-            <details key={group.label} name="dcore-navigation" className="task-nav-group"
-              onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false }}
-              onKeyDown={event => {
-                if (event.key === 'Escape' && event.currentTarget.open) {
-                  event.currentTarget.open = false
-                  event.currentTarget.querySelector('summary').focus()
-                }
-              }}>
-              <summary className={group.items.some(item => item.to.split('#')[0] === location.pathname) ? 'active' : undefined}>
-                <i className={`fas ${group.icon}`} aria-hidden="true" /> {group.label}
-                <i className="fas fa-chevron-down task-chevron" aria-hidden="true" />
-              </summary>
-              <div className="task-dropdown">
-                {group.items.map(item => <TaskLink key={item.to} item={item} location={location}
-                  onClick={event => { event.currentTarget.closest('details').open = false }} />)}
-              </div>
-            </details>
-          ))}
+    <div className="orbit-app">
+      <aside className="orbit-rail">
+        <Link to="/" className="orbit-brand"><img src="/orbit/mark.png" alt=""/>DCORE</Link>
+        <nav aria-label="Main navigation">
+          {NAV_GROUPS.map(group => <section key={group.label}>
+            <h2>{group.label}</h2>
+            {group.items.map(item => <TaskLink key={item.to} item={item} location={location}/>)}
+          </section>)}
         </nav>
+        <a className="orbit-invite" href={DISCORD_INVITE} target="_blank" rel="noopener noreferrer">
+          <i className="fab fa-discord"/> Add to Discord <span>↗</span>
+        </a>
+      </aside>
+      <header className="orbit-header">
+        <Link to="/" className="orbit-brand"><img src="/orbit/mark.png" alt=""/>DCORE</Link>
+        <strong>{pages.find(item => item.to === location.pathname + location.hash)?.label
+          || location.pathname.split('/')[1].replaceAll('-', ' ') || 'Overview'}</strong>
+        <Launcher/>
         <div className="header-right">
-          {dtemPrice != null && (
-            <div className="header-ticker" title="DTEM / USD Live Price">
-              <span className="ticker-label">$DTEM</span>
-              <span className="ticker-price">${dtemPrice < 0.01 ? dtemPrice.toFixed(6) : dtemPrice.toFixed(4)}</span>
-              {dtemChange != null && (
-                <span className={`ticker-change ${dtemChangeClass}`}>{dtemChangeStr}</span>
+          {live && novoPrice != null && (
+            <div className="header-ticker" title="NOVO / USD Live Price">
+              <span className="ticker-label">$NOVO</span>
+              <span className="ticker-price">${novoPrice < 0.01 ? novoPrice.toFixed(6) : novoPrice.toFixed(4)}</span>
+              {novoChange != null && (
+                <span className={`ticker-change ${novoChangeClass}`}>{novoChangeStr}</span>
               )}
             </div>
           )}
           <UserMenu toolsItems={toolsItems} />
-        </div>
         </div>
       </header>
 
@@ -288,7 +291,7 @@ export default function Layout() {
           {toolsItems.length > 0 && (
             <section className="mobile-task-group" aria-label="Tools">
               <h2>Tools</h2>
-              {toolsItems.map(item => <TaskLink key={item.to} item={{ ...item, icon: item.icon.replace('fas ', '') }}
+              {toolsItems.map(item => <TaskLink key={item.to} item={{ ...item, icon: item.to === '/admin' ? 10 : 5 }}
                 location={location} onClick={() => setMobileOpen(false)} />)}
             </section>
           )}
@@ -302,12 +305,12 @@ export default function Layout() {
       </nav>
 
       <nav className="mobile-quick-nav" aria-label="Quick navigation">
-        <TaskLink item={{ to: '/', icon: 'fa-home', label: 'Home' }} location={location} onClick={() => setMobileOpen(false)} />
-        <TaskLink item={{ to: '/dashboard#wallet', icon: 'fa-wallet', label: 'Wallet' }} location={location} section onClick={() => setMobileOpen(false)} />
-        <TaskLink item={{ to: '/nfts', icon: 'fa-images', label: 'NFTs' }} location={location} section onClick={() => setMobileOpen(false)} />
+        <TaskLink item={{ to: '/', icon: 0, label: 'Home' }} location={location} onClick={() => setMobileOpen(false)} />
+        <TaskLink item={{ to: '/dashboard#wallet', icon: 1, label: 'Wallet' }} location={location} section onClick={() => setMobileOpen(false)} />
+        <TaskLink item={{ to: '/nfts/market', icon: 3, label: 'Market' }} location={location} section onClick={() => setMobileOpen(false)} />
         <button type="button" ref={mobileToggle} className="task-link" aria-expanded={mobileOpen}
           aria-controls="mobile-navigation" onClick={() => setMobileOpen(open => !open)}>
-          <i className={`fas ${mobileOpen ? 'fa-xmark' : 'fa-ellipsis'}`} aria-hidden="true" /><span>More</span>
+          <b aria-hidden="true">{mobileOpen ? "×" : "•••"}</b><span>More</span>
         </button>
       </nav>
 
@@ -321,25 +324,24 @@ export default function Layout() {
 
       <footer className="main-footer">
         <div className="footer-inner">
-        <div className="footer-brand">
-          <img src="/logo.png" alt="" className="logo-img small" />
-          <span>DCORE · Part of {PARENT_BRAND}</span>
-        </div>
-            <div className="footer-links">
-                <a href={DISCORD_INVITE} target="_blank" rel="noopener"><i className="fab fa-discord"></i> Discord</a>
-                <a href={TOPGG_URL} target="_blank" rel="noopener"><i className="fas fa-arrow-up"></i> Top.gg</a>
-                <NavLink to="/docs"><i className="fas fa-book"></i> Docs</NavLink>
-                <NavLink to="/changelog"><i className="fas fa-clipboard-list"></i> Changelog</NavLink>
-                <NavLink to="/scammers"><i className="fas fa-flag"></i> Scam Alerts</NavLink>
-                <NavLink to="/support"><i className="fas fa-life-ring"></i> Support</NavLink>
-                <a href={SUPPORT_SERVER} target="_blank" rel="noopener noreferrer">NovoPangea Discord</a>
-                <NavLink to="/status"><i className="fas fa-signal"></i> Status</NavLink>
-                <NavLink to="/terms"><i className="fas fa-file-contract"></i> Terms</NavLink>
-                <NavLink to="/privacy"><i className="fas fa-user-shield"></i> Privacy</NavLink>
-            </div>
-          <div className="footer-copy">DTEMPEST Protocol &copy; {year}</div>
+          <div className="footer-brand">
+            <img src="/orbit/mark.png" alt="" className="orbit-footer-mark" />
+            <span>Powered by <a className="orbit-credit" href="https://novo-digital.nl/" target="_blank" rel="noopener noreferrer">{PARENT_BRAND}</a></span>
+            <span className="footer-copy">&copy; {year}</span>
+          </div>
+          <nav className="footer-links" aria-label="Footer">
+            <a href={SUPPORT_SERVER} target="_blank" rel="noopener noreferrer"><i className="fab fa-discord" aria-hidden="true"></i> NovoPangea Discord</a>
+            <a href={TOPGG_URL} target="_blank" rel="noopener"><i className="fas fa-arrow-up"></i> Top.gg</a>
+            <NavLink to="/docs"><i className="fas fa-book"></i> Docs</NavLink>
+            <NavLink to="/changelog"><i className="fas fa-clipboard-list"></i> Changelog</NavLink>
+            <NavLink to="/scammers"><i className="fas fa-flag"></i> Scam Alerts</NavLink>
+            <NavLink to="/support"><i className="fas fa-life-ring"></i> Support</NavLink>
+            <NavLink to="/status"><i className="fas fa-signal"></i> Status</NavLink>
+            <NavLink to="/terms"><i className="fas fa-file-contract"></i> Terms</NavLink>
+            <NavLink to="/privacy"><i className="fas fa-user-shield"></i> Privacy</NavLink>
+          </nav>
         </div>
       </footer>
-    </>
+    </div>
   )
 }

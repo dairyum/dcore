@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { useState } from 'react';
 import { SUPPORT_SERVER } from '../data/config';
 import { useAuth } from '../hooks/AuthContext';
@@ -5,10 +6,14 @@ import { useApi } from '../hooks/useApi';
 import { useWebSocket } from '../hooks/useWebSocket';
 
 export default function NFTs() {
-  const { authenticated, loading: authLoading } = useAuth();
+  const { authenticated, login, loading: authLoading } = useAuth();
   const [visible, setVisible] = useState(20);
   const { data, loading, error, refetch } = useApi(authenticated ? '/api/user/nfts' : null, { interval: 60000 });
   const { prices, connected } = useWebSocket();
+
+  const market = <div id="stores" className="market-intro task-anchor">
+    <h2>NFT market</h2><Link to="/nfts/market" className="orbit-primary">Browse listings →</Link>
+  </div>;
 
   const raffles = (
     <section id="raffles" className="panel task-anchor nft-raffle-guide">
@@ -24,13 +29,14 @@ export default function NFTs() {
 
   if (!authenticated) return (
     <div className="nft-workspace">
-      <div className="panel" style={{ textAlign: 'center', padding: 60 }}>
-        <i className="fab fa-discord" aria-hidden="true"></i>
-        <p>Please log in to view your NFTs.</p>
-      </div>
-      <section id="stores" className="panel task-anchor nft-raffle-guide">
-        <h2>NFT stores</h2>
-        <p>Log in to view marketplace listings or run <code>/nft store browse</code> with DCORE in Discord.</p>
+      {market}
+      <section className="orbit-collection">
+        <div>
+          <h1>NFT portfolio</h1>
+          <p>Sign in to see your collectibles and manage your DCORE inventory.</p>
+          <button className="orbit-primary" onClick={login}>Sign in with Discord →</button>
+        </div>
+        <span className="orbit-tool" aria-hidden="true" style={{ backgroundPosition: '0% 100%' }}/>
       </section>
       {raffles}
     </div>
@@ -38,12 +44,13 @@ export default function NFTs() {
 
   const nfts = data?.nfts || [];
   const collections = data?.collections || [];
-  const marketplace = data?.marketplace || [];
+
 
   return (
     <div className="nft-workspace">
+      {market}
       <div className="section-header" style={{ marginTop: 12 }}>
-        <div className="section-icon" style={{ background: '#a855f715', color: 'var(--purple)' }}>
+        <div className="section-icon" style={{ background: '#bfb0a415', color: 'var(--purple)' }}>
           <i className="fas fa-images"></i>
         </div>
         <div className="section-title">NFT PORTFOLIO</div>
@@ -65,8 +72,8 @@ export default function NFTs() {
         </div>
         <div className="stat-card gold">
           <div className="stat-icon"><i className="fas fa-store"></i></div>
-          <div className="stat-value">{marketplace.length}</div>
-          <div className="stat-label">Listings</div>
+          <div className="stat-value">{data?.listing_count ?? 0}</div>
+          <div className="stat-label">My listings</div>
         </div>
         <div className="stat-card emerald">
           <div className="stat-icon"><i className="fas fa-dollar-sign"></i></div>
@@ -153,58 +160,6 @@ export default function NFTs() {
         </div>
       </div>
 
-      <section id="stores" className="task-anchor" style={{ marginTop: 24 }}>
-        <div className="section-header">
-          <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-store"></i></div>
-          <div className="section-title">NFT STORES</div>
-          <div className="section-desc">ACTIVE ORDERS</div>
-        </div>
-        <p className="nft-store-note">Use <code>/nft store browse</code> in Discord to open a store, or <code>/nft store profile public:True</code> to publish your creator page.</p>
-        <div className="panel">
-          {marketplace.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-dim)' }}>
-              <i className="fas fa-store" style={{ fontSize: 32, marginBottom: 12, display: 'block' }}></i>
-              <p>No active marketplace listings.</p>
-            </div>
-          ) : (
-            <table className="ranking-table">
-              <thead>
-                <tr>
-                  <th>NFT</th>
-                  <th>Collection</th>
-                  <th>Price</th>
-                  <th>Seller</th>
-                  <th>Expires</th>
-                </tr>
-              </thead>
-              <tbody>
-                {marketplace.slice(0, 20).map((listing, i) => (
-                  <tr key={i}>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        {listing.img && <img src={listing.img} alt="" style={{ width: 32, height: 32, borderRadius: 4, objectFit: 'cover' }} />}
-                        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-secondary)' }}>
-                          #{listing.asset_id}
-                        </span>
-                      </div>
-                    </td>
-                    <td style={{ fontFamily: 'var(--font-display)', fontSize: 11, color: 'var(--purple)' }}>{listing.collection_name}</td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: 12, fontWeight: 700, color: 'var(--gold)' }}>
-                      {listing.price} {listing.currency}
-                    </td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-dim)' }}>
-                      {listing.seller?.slice(0, 12)}...
-                    </td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-dim)' }}>
-                      {listing.expires_at ? new Date(listing.expires_at).toLocaleDateString() : 'N/A'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </section>
       {raffles}
     </div>
   );

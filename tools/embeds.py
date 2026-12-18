@@ -89,4 +89,6 @@ async def send_loading(ctx, title: str = "Working on it...", description: str = 
     with the finished result — always pass content=None on that edit so this
     text gets cleared out. Keeps the bot feeling responsive on prefix-invoked
     commands (which don't get Discord's native slash 'thinking...' indicator)."""
-    return await ctx.send(content=f"-# ⏳ {title} — {description}", ephemeral=ephemeral)
+    icon = getattr(getattr(ctx, "bot", None), "_help_emojis", {}).get("loading")
+    prefix = f"{icon} " if icon else ""
+    return await ctx.send(content=f"-# {prefix}{title} — {description}", ephemeral=ephemeral)

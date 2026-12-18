@@ -9,7 +9,7 @@ from price import get_token_price, WAX_TOKENS
 from tools.wax_prices import positive_price
 
 log = logging.getLogger(__name__)
-STATUS_TOKENS = ('DTEM', 'SHIT', 'NOVO', 'BGT', 'KNFE')
+STATUS_TOKENS = ('NOVO', 'DTEM', 'SHIT', 'BGT', 'KNFE')
 
 
 def find_status_token(tokens, symbol):

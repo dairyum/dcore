@@ -1,3 +1,4 @@
+import { SatelliteHero } from '../components/LunarEffects'
 import GuildRules from '../components/GuildRules';
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth } from '../hooks/AuthContext';
@@ -43,30 +44,12 @@ function AdminGate({ children }) {
   );
 
   if (!authenticated || !user?.user?.id) return (
-    <div style={{ minHeight: '65vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px 0' }}>
-      <div className="panel" style={{ maxWidth: 520, width: '100%', textAlign: 'center', padding: '54px 36px', position: 'relative', overflow: 'hidden' }}>
-        <div style={{ width: 84, height: 84, margin: '0 auto 24px', borderRadius: 24, background: 'linear-gradient(135deg, rgba(88, 101, 242, 0.25), rgba(0, 240, 255, 0.15))', border: '1px solid rgba(88, 101, 242, 0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 0 35px rgba(88, 101, 242, 0.35)', transform: 'translateZ(10px)' }}>
-          <i className="fab fa-discord" style={{ fontSize: 42, color: '#5865f2', filter: 'drop-shadow(0 0 12px rgba(88, 101, 242, 0.7))' }}></i>
-        </div>
-        <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 24, fontWeight: 900, letterSpacing: 2, color: '#fff', marginBottom: 10 }}>
-          PANEL DE ADMINISTRACIÓN — ACCESO REQUERIDO
-        </h2>
-        <p style={{ color: 'var(--text-secondary)', fontSize: 14, lineHeight: 1.6, marginBottom: 32, maxWidth: 400, marginInline: 'auto' }}>
-          Conecta tu cuenta administrativa de Discord para gestionar tokens, transacciones, eventos y métricas globales.
-        </p>
-
-        <button onClick={login} className="btn-discord" style={{ width: '100%', justifyContent: 'center', padding: '15px 28px', fontSize: 15 }}>
-          <i className="fab fa-discord" style={{ fontSize: 18 }}></i> Iniciar Sesión con Discord
-        </button>
-
-        <div style={{ marginTop: 28, borderTop: '1px solid var(--border-dim)', paddingTop: 18 }}>
-          <p style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-dim)', letterSpacing: 1.5 }}>
-            <i className="fas fa-shield-halved" style={{ color: 'var(--cyan)', marginRight: 6 }}></i>
-            PROTEGIDO MEDIANTE OAUTH2 & ROLES DE ADMIN
-          </p>
-        </div>
-      </div>
-    </div>
+    <SatelliteHero>
+      <small>ACCESO RESTRINGIDO</small>
+      <h1>Administración</h1>
+      <p>Conecta tu cuenta administrativa de Discord para gestionar tokens, transacciones, eventos y métricas globales.</p>
+      <button onClick={login} className="orbit-primary">Continuar con Discord →</button>
+    </SatelliteHero>
   );
 
   const isAdmin = user.is_admin === true;
@@ -136,7 +119,7 @@ function Overview() {
                 { label: 'Total Blocks Mined', value: stats.total_blocks?.toLocaleString() },
                 { label: 'Active Miners Today', value: stats.active_miners?.toLocaleString() },
                 { label: 'NFT Verified', value: stats.nft_verified?.toLocaleString() },
-                { label: 'DTEM Price', value: stats.dtem_price ? '$' + stats.dtem_price.toFixed(6) : 'N/A' },
+                { label: 'NOVO Price', value: stats.novo_price ? '$' + stats.novo_price.toFixed(6) : 'N/A' },
               ].map((s, i) => (
                 <div key={i} style={{ background: 'var(--bg-input)', border: '1px solid var(--border-dim)', borderRadius: 8, padding: 16 }}>
                   <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-dim)', letterSpacing: 1, marginBottom: 4 }}>{s.label}</div>
@@ -169,7 +152,7 @@ function Overview() {
 
       <section style={{ marginTop: 24 }}>
         <div className="section-header">
-          <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-bolt"></i></div>
+          <div className="section-icon" style={{ background: '#e7bd8815', color: 'var(--gold)' }}><i className="fas fa-bolt"></i></div>
           <div className="section-title">ADMIN ACTIONS</div>
           <div className="section-desc">SYSTEM CONTROLS</div>
         </div>
@@ -231,7 +214,7 @@ function TokenForm({ initial, onSave, onCancel }) {
           </select>
         </Field>
         <Field label="PRECISION"><input type="number" min="0" max="18" value={form.precision} onChange={set('precision')} style={inputStyle} /></Field>
-        <Field label="CONTRACT (slug/address)"><input value={form.contract || ''} onChange={set('contract')} style={inputStyle} placeholder="e.g., dtem-tempestgame1" /></Field>
+        <Field label="CONTRACT (slug/address)"><input value={form.contract || ''} onChange={set('contract')} style={inputStyle} placeholder="e.g., novo-tokens.novo" /></Field>
         <Field label="COINGECKO ID"><input value={form.coingecko_id || ''} onChange={set('coingecko_id')} style={inputStyle} /></Field>
         <Field label="PRICE USD (override)"><input value={form.price_usd || ''} onChange={set('price_usd')} style={inputStyle} /></Field>
       </div>
@@ -288,7 +271,7 @@ function TokensManager() {
   return (
     <section>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#00bfff15', color: 'var(--cyan)' }}><i className="fas fa-coins"></i></div>
+        <div className="section-icon" style={{ background: '#dda77f15', color: 'var(--cyan)' }}><i className="fas fa-coins"></i></div>
         <div className="section-title">TOKENS</div>
         <div className="section-desc">MANAGE SUPPORTED TOKENS</div>
       </div>
@@ -343,7 +326,7 @@ function TokensManager() {
       {editing && (
         <div style={{ marginTop: 16 }}>
           <div className="section-header">
-            <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-pen"></i></div>
+            <div className="section-icon" style={{ background: '#e7bd8815', color: 'var(--gold)' }}><i className="fas fa-pen"></i></div>
             <div className="section-title">EDIT {editing.symbol}</div>
             <div className="section-desc">UPDATE TOKEN</div>
           </div>
@@ -389,7 +372,7 @@ function ScamReportsManager() {
   return (
     <section>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#ff335515', color: 'var(--red)' }}><i className="fas fa-flag"></i></div>
+        <div className="section-icon" style={{ background: '#eb898215', color: 'var(--red)' }}><i className="fas fa-flag"></i></div>
         <div className="section-title">SCAM REPORTS</div>
         <div className="section-desc">REVIEW BEFORE PUBLISHING TO THE PUBLIC SCAMMER LIST</div>
       </div>
@@ -550,7 +533,7 @@ function ChangelogManager() {
   return (
     <section>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#00bfff15', color: 'var(--cyan)' }}><i className="fas fa-clipboard-list"></i></div>
+        <div className="section-icon" style={{ background: '#dda77f15', color: 'var(--cyan)' }}><i className="fas fa-clipboard-list"></i></div>
         <div className="section-title">CHANGELOG</div>
         <div className="section-desc">MANAGE PUBLIC CHANGELOG ENTRIES</div>
       </div>
@@ -605,7 +588,7 @@ function ChangelogManager() {
       {editing && (
         <div style={{ marginTop: 16 }}>
           <div className="section-header">
-            <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-pen"></i></div>
+            <div className="section-icon" style={{ background: '#e7bd8815', color: 'var(--gold)' }}><i className="fas fa-pen"></i></div>
             <div className="section-title">EDIT #{editing.entry_id}</div>
             <div className="section-desc">UPDATE ENTRY</div>
           </div>
@@ -660,7 +643,7 @@ function AirdropsManager() {
   return (
     <section>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#00ff8815', color: 'var(--emerald)' }}><i className="fas fa-box-open"></i></div>
+        <div className="section-icon" style={{ background: '#8acaab15', color: 'var(--emerald)' }}><i className="fas fa-box-open"></i></div>
         <div className="section-title">AIRDROP</div>
         <div className="section-desc">MANAGE AIRDROPS</div>
       </div>
@@ -674,7 +657,7 @@ function AirdropsManager() {
       {creating && (
         <form onSubmit={submit} className="panel" style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 12 }}>
-            <Field label="TOKEN"><input value={form.token} onChange={set('token')} style={inputStyle} placeholder="DTEM" required /></Field>
+            <Field label="TOKEN"><input value={form.token} onChange={set('token')} style={inputStyle} placeholder="NOVO" required /></Field>
             <Field label="AMOUNT"><input type="number" step="any" value={form.amount} onChange={set('amount')} style={inputStyle} placeholder="100" required /></Field>
             <Field label="STATUS">
               <select value={form.status} onChange={set('status')} style={{ ...inputStyle, fontFamily: 'var(--font-body)' }}>
@@ -824,7 +807,7 @@ function RainSchedulesManager() {
   return (
     <section>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#00d4ff15', color: 'var(--cyan)' }}><i className="fas fa-cloud-showers-heavy"></i></div>
+        <div className="section-icon" style={{ background: '#ffa56515', color: 'var(--cyan)' }}><i className="fas fa-cloud-showers-heavy"></i></div>
         <div className="section-title">RAIN SCHEDULES</div>
         <div className="section-desc">RECURRING ACTIVITY REWARDS</div>
       </div>
@@ -1164,7 +1147,7 @@ function WebhooksManager() {
   return (
     <section>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#ff335515', color: 'var(--red)' }}><i className="fas fa-paper-plane"></i></div>
+        <div className="section-icon" style={{ background: '#eb898215', color: 'var(--red)' }}><i className="fas fa-paper-plane"></i></div>
         <div className="section-title">EVENT WEBHOOKS</div>
         <div className="section-desc">DEPOSITS · WITHDRAWALS · SWEEPS · TIPS</div>
       </div>
@@ -1292,7 +1275,7 @@ export default function Admin() {
     <AdminGate>
       <div className="admin-page">
         <div className="section-header" style={{ marginTop: 12 }}>
-          <div className="section-icon" style={{ background: '#ff335515', color: 'var(--red)' }}>
+          <div className="section-icon" style={{ background: '#eb898215', color: 'var(--red)' }}>
             <i className="fas fa-shield-alt"></i>
           </div>
           <div className="section-title">ADMIN PANEL</div>

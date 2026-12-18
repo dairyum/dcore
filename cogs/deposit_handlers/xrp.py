@@ -90,16 +90,12 @@ class XrpDeposit(BaseDeposit):
         uid = user_doc["user_id"]
         amount = round(float(amount_field) / 1_000_000, 6)
 
+        reference = await self.credit_transfer(
+            "xrp", uid, "XRP", amount, tx_hash, marker="processed_xrp_deposits",
+            owner={"_id": user_doc["_id"], "xrp_tag": int(tag)})
         self.processed_hashes.add(tx_hash)
-        await loop.run_in_executor(
-            None,
-            lambda: self.wallets.update_one(
-                {"user_id": uid},
-                {"$addToSet": {"processed_xrp_deposits": tx_hash}},
-            ),
-        )
-
-        await self.credit_balance(uid, "XRP", amount)
+        if not reference:
+            return
 
         token_info = {"symbol": "XRP", "precision": 6}
         extra = (
@@ -107,7 +103,7 @@ class XrpDeposit(BaseDeposit):
             f"Destination Tag: {tag}\n"
             f"[View on XRPScan](https://xrpscan.com/tx/{tx_hash})"
         )
-        await self.notify_user(uid, "XRP", amount, token_info, extra, tx_id=tx_hash)
+        await self.notify_user(uid, "XRP", amount, token_info, extra, tx_id=tx_hash, reference=reference)
         await self.log_deposit(uid, "XRP", amount, tx_hash, hot_address)
 
     async def generate_address(self, user_id: str) -> tuple:

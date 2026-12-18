@@ -312,7 +312,7 @@ class TwitchBotService:
             return
 
         if len(args) < 3:
-            await self.engine.send_message(channel, f"@{name} usage: !airdrop <amount> <token> <duration> (e.g. !airdrop 50 DTEM 1m)")
+            await self.engine.send_message(channel, f"@{name} usage: !airdrop <amount> <token> <duration> (e.g. !airdrop 50 NOVO 1m)")
             return
 
         try:

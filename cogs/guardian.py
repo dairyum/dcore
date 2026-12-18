@@ -88,6 +88,49 @@ def extract_domains(text: str):
     return out
 
 
+def inspect_link(raw, blocked):
+    """Never fetch user links or retain parameters, credentials or paths."""
+    import ipaddress
+    clean = raw.strip().lower().translate(INVISIBLE)
+    parsed = urlparse(clean if "://" in clean else "https://" + clean)
+    host = (parsed.hostname or "").rstrip(".").encode("idna").decode("ascii")
+    if parsed.scheme not in ("http", "https") or not re.fullmatch(r"[a-z0-9.-]+", host) or "." not in host:
+        raise ValueError("URL")
+    findings = []
+    if any(host == d or host.endswith("." + d) for d in blocked):
+        findings.append("Dominio bloqueado")
+    if parsed.username is not None:
+        findings.append("Identidad antes de @ que puede ocultar el destino")
+    if "xn--" in host:
+        findings.append("Dominio internacionalizado, comprueba caracteres parecidos")
+    if raw.translate(INVISIBLE) != raw:
+        findings.append("Caracteres invisibles")
+    if host in {"bit.ly", "t.co", "tinyurl.com", "is.gd", "cutt.ly"}:
+        findings.append("Acortador con destino oculto")
+    try:
+        ipaddress.ip_address(host)
+        findings.append("IP directa")
+    except ValueError:
+        pass
+    if any(brand in host and host != brand and not host.endswith("." + brand)
+           for brand in ("discord.com", "discord.gg", "atomichub.io", "metamask.io")):
+        findings.append("Nombre de un sitio conocido dentro de otro dominio")
+    return host, findings
+
+
+def risk(ar, events, locked, now):
+    recent = [young for at, young in events if 0 <= now-at <= ar["window_seconds"]]
+    count, young = len(recent), sum(recent)
+    rate = min(70, round(70 * count / max(1, ar["threshold"])))
+    age = min(30, young * 10)
+    score = 100 if locked else min(100, rate + age)
+    label = "alto" if score >= 70 else "medio" if score >= 35 else "bajo"
+    return (f"Riesgo {label} · {score}/100",
+            f"Entradas en {ar['window_seconds']} s · {count}/{ar['threshold']} (+{rate})\n"
+            f"Cuentas menores de 24 h · {young} (+{age})\n"
+            + ("Bloqueo activo o en recuperación · 100" if locked else "Sin bloqueo · +0"))
+
+
 def avatar_fingerprint(data):
     """64-bit difference hash; ignore flat images to reduce false matches."""
     with Image.open(io.BytesIO(data)) as source:
@@ -233,6 +276,14 @@ class Guardian(commands.Cog):
             return
         cfg = await self._get_config_async(member.guild.id)
 
+        if not hasattr(self, "_risk_events"):
+            self._risk_events = {}
+        events = self._risk_events
+        stamp = time.time()
+        born = getattr(member, "created_at", None)
+        events[member.guild.id] = [(t, y) for t, y in events.get(member.guild.id, [])
+                                   if stamp-t <= cfg["antiraid"]["window_seconds"]]
+        events[member.guild.id].append((stamp, bool(born and stamp-born.timestamp() < 86400)))
         if not cfg["antiraid"]["enabled"]:
             if cfg["impersonation"]["enabled"]:
                 await self._check_impersonation(member, cfg)
@@ -486,20 +537,37 @@ class Guardian(commands.Cog):
     async def on_message(self, message):
         if message.guild is None or message.author.bot:
             return
-        if not self._blacklist_domains and not self._blacklist_users:
-            return
-
         content = message.content.lower()
+        if not self._blacklist_domains and not self._blacklist_users and "http" not in content:
+            return
         hit = None
         if str(message.author.id) in self._blacklist_users:
             hit = f"usuario en la lista de scams (`{message.author.id}`)"
-        else:
-            hosts = extract_domains(content)
+        elif self._blacklist_domains:
+            hosts = extract_domains(content.translate(INVISIBLE))
             for domain in self._blacklist_domains:
                 if domain in hosts or any(h == domain or h.endswith("." + domain) for h in hosts):
                     hit = f"dominio scam `{domain}`"
                     break
         if not hit:
+            for url in re.findall(r"https?://[^\s<>]+", content)[:8]:
+                try:
+                    host, findings = inspect_link(url, self._blacklist_domains)
+                except (ValueError, UnicodeError):
+                    continue
+                if not findings:
+                    continue
+                cfg = await self._get_config_async(message.guild.id)
+                target = cfg["antiraid"].get("alert_channel_id") or cfg["impersonation"].get("alert_channel_id")
+                if not target or not message.guild.get_channel(int(target)):
+                    return
+                alerts = self.__dict__.setdefault("_link_alerts", {})
+                if cfg["scamguard"]["enabled"] and time.time()-alerts.get(message.guild.id, 0) > 30:
+                    alerts[message.guild.id] = time.time()
+                    await self._alert(message.guild, target,
+                        title="Enlace para revisar", description=f"{message.channel.mention} · {message.author.mention} · {host} · " + ", ".join(findings),
+                        color=discord.Color.orange())
+                break
             return
 
         cfg = await self._get_config_async(message.guild.id)
@@ -542,16 +610,21 @@ class Guardian(commands.Cog):
         await self.antiraid_status(ctx)
 
     async def antiraid_status(self, ctx):
-        await ctx.defer()
+        await ctx.defer(ephemeral=True)
         cfg = await asyncio.get_event_loop().run_in_executor(None, lambda: self._get_config(ctx.guild.id))
         ar = cfg["antiraid"]
-        embed = discord.Embed(title="🛡️ Anti-raid", color=discord.Color.green())
+        embed = discord.Embed(title="🛡️ Anti-raid")
         embed.add_field(name="Estado", value="ON" if ar["enabled"] else "OFF", inline=True)
+        locked = await asyncio.to_thread(self.lockdown_coll.find_one, {"_id": str(ctx.guild.id)})
+        label, reasons = risk(ar, getattr(self, "_risk_events", {}).get(ctx.guild.id, []), locked, time.time())
+        embed.color = discord.Color.red() if "alto" in label else discord.Color.orange() if "medio" in label else discord.Color.green()
+        embed.add_field(name=label, value=reasons, inline=False)
+        embed.set_footer(text="Instantánea de entradas observadas desde el arranque · La puntuación es orientativa")
         embed.add_field(name="Umbral", value=f"{ar['threshold']} joins / {ar['window_seconds']}s", inline=True)
         embed.add_field(name="Lockdown", value=f"{ar['lockdown_seconds']}s", inline=True)
         embed.add_field(name="Canal de avisos", value=f"<#{ar['alert_channel_id']}>" if ar["alert_channel_id"] else "—", inline=True)
         embed.add_field(name="Rol cuarentena", value=f"<@&{ar['quarantine_role_id']}>" if ar["quarantine_role_id"] else "—", inline=True)
-        await ctx.send(embed=embed)
+        await ctx.send(embed=embed, ephemeral=True)
 
     @antiraid.command(name="wizard", description="Choose a protection profile, preview it and validate permissions")
     @commands.has_permissions(administrator=True)
@@ -685,6 +758,7 @@ class Guardian(commands.Cog):
         cfg = await self._get_config_async(ctx.guild.id)
         if not 1 <= minutes <= 1440:
             await ctx.send("Duración permitida: 1–1440 minutos.", ephemeral=True)
+            ctx.audit_skipped = True
             return
         await ctx.defer(ephemeral=True)
         ar = dict(cfg["antiraid"]); ar["lockdown_seconds"] = minutes * 60
@@ -699,6 +773,7 @@ class Guardian(commands.Cog):
         doc = await loop.run_in_executor(None, lambda: self.lockdown_coll.find_one({"_id": str(ctx.guild.id)}))
         if not doc:
             await ctx.send("No hay lockdown activo.", ephemeral=True)
+            ctx.audit_skipped = True
             return
         await loop.run_in_executor(None, lambda: self.lockdown_coll.update_one(
             {"_id": str(ctx.guild.id)}, {"$set": {"until": 0}}))
@@ -763,6 +838,34 @@ class Guardian(commands.Cog):
         embed.set_footer(text="Se alimenta de /report_scam aprobados + add manual")
         await ctx.send(embed=embed)
 
+    @scamguard.command(name="check", description="Revisar un enlace sin abrirlo")
+    async def scam_check(self, ctx, url: str):
+        if not ctx.interaction:
+            return await ctx.send("Usa /scamguard check de forma privada.")
+        try:
+            host, reasons = inspect_link(url, self._blacklist_domains)
+        except (ValueError, UnicodeError):
+            return await ctx.send("Indica un dominio o enlace HTTP válido.", ephemeral=True)
+        await ctx.send(host + " · " + (" · ".join(reasons) or "Sin señales conocidas. No garantiza seguridad."), ephemeral=True, suppress_embeds=True)
+
+    @scamguard.command(name="false_positive", description="Registrar un falso positivo o consultar el historial local")
+    async def false_positive(self, ctx, url: str = None):
+        if not ctx.interaction:
+            return await ctx.send("Usa /scamguard false_positive de forma privada.")
+        col = self.bot.db["scam_reviews"]
+        key = {"guild_id": str(ctx.guild.id)}
+        if url:
+            try:
+                host, reasons = inspect_link(url, self._blacklist_domains)
+            except (ValueError, UnicodeError):
+                return await ctx.send("Dominio inválido.", ephemeral=True)
+            await asyncio.to_thread(col.insert_one, {**key, "host": host, "signals": reasons,
+                "actor": str(ctx.author.id), "at": datetime.now(timezone.utc).isoformat()})
+            return await ctx.send("Registrado para revisión. La lista de bloqueo sigue igual.", ephemeral=True)
+        rows = await asyncio.to_thread(lambda: list(col.find(key).sort("at", -1).limit(10)))
+        await ctx.send("\n".join(f"{r['at'][:10]} · {r['host'][:120]} · {r['actor']}" for r in rows)
+                       or "Sin reportes.", ephemeral=True, suppress_embeds=True)
+
     @scamguard.command(name="enable", description="Activar/desactivar el borrado de enlaces scam")
     @commands.has_permissions(administrator=True)
     @app_commands.checks.has_permissions(administrator=True)
@@ -778,10 +881,12 @@ class Guardian(commands.Cog):
     async def scamguard_add(self, ctx, domain: str):
         if not self._is_owner(ctx.author.id):
             await ctx.send("Solo el dueño del bot puede modificar la lista global.", ephemeral=True)
+            ctx.audit_skipped = True
             return
         domains = extract_domains(domain)
         if len(domains) != 1:
             await ctx.send("❌ Dominio inválido.", ephemeral=True)
+            ctx.audit_skipped = True
             return
         domain = domains.pop()
         await self.add_blacklist_entry("domain", domain, source=f"manual:{ctx.author.id}")
@@ -793,10 +898,12 @@ class Guardian(commands.Cog):
     async def scamguard_remove(self, ctx, domain: str):
         if not self._is_owner(ctx.author.id):
             await ctx.send("Solo el dueño del bot puede modificar la lista global.", ephemeral=True)
+            ctx.audit_skipped = True
             return
         domains = extract_domains(domain)
         if len(domains) != 1:
             await ctx.send("Dominio inválido.", ephemeral=True)
+            ctx.audit_skipped = True
             return
         domain = domains.pop()
         loop = asyncio.get_event_loop()

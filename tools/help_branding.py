@@ -12,6 +12,7 @@ DASHBOARD_URL = os.getenv('DASHBOARD_BASE_URL') or 'https://bot.dtempest.site'
 SUPPORT_URL = 'https://discord.gg/novopangea'
 PARENT_BRAND = 'NOVODIGITAL'
 FALLBACKS = {
+    'loading': '',
     'mascot': '🤖', 'economy': '💎', 'mining': '⛏️', 'leveling': '⚡', 'stats': '📊',
     'social': '💬', 'ai': '✨', 'tokens': '🪙', 'nft': '🔮', 'reputation': '🛡️',
     'tickets': '🎫', 'community': '🎁', 'home': '🏠', 'search': '🔎',

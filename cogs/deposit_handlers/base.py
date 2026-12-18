@@ -1,4 +1,5 @@
-﻿from tools.operation_receipts import receipt_view, record_operation
+﻿from tools.deposit_credit import apply_observation, credit_transfer
+from tools.operation_receipts import receipt_view, record_operation
 # cogs/deposit/base.py - Clase base para depositos
 import asyncio
 import logging
@@ -35,19 +36,20 @@ class BaseDeposit(ABC):
             lambda: self.wallets.find_one({"user_id": user_id})
         )
 
-    async def credit_balance(self, user_id: str, symbol: str, amount: float):
-        """Acredita balance al usuario"""
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
-            None,
-            lambda: self.wallets.update_one(
-                {"user_id": user_id},
-                {"$inc": {symbol: amount}},
-                upsert=True
-            )
-        )
+    async def credit_transfer(self, network, uid, symbol, amount, tx_id, **options):
+        return await asyncio.to_thread(credit_transfer, self.wallets, network, uid, symbol,
+                                       amount, tx_id, **options)
 
-    async def notify_user(self, user_id: str, symbol: str, amount: float, token_info: dict, extra: str = "", tx_id=None):
+    async def update_balance(self, key, previous, current, uid, symbol, threshold, initial_limit=None):
+        old = (previous or {}).get("bal", 0.0)
+        if old <= current <= old + threshold:
+            return None
+        credit = current > old and (previous is not None or initial_limit is None or current < initial_limit)
+        applied = await asyncio.to_thread(apply_observation, self.wallets, self.sync_col,
+                                          key, previous, current, uid, symbol, credit=credit)
+        return current - old if applied else None
+
+    async def notify_user(self, user_id: str, symbol: str, amount: float, token_info: dict, extra: str = "", tx_id=None, *, reference=None):
         """Notifica al usuario del deposito"""
         try:
             user = await self.bot.fetch_user(int(user_id))
@@ -64,8 +66,8 @@ class BaseDeposit(ABC):
             network = getattr(self, "blockchain", None) or token_info.get("blockchain") or self.__class__.__module__.rsplit(".", 1)[-1]
             if network == "basechain":
                 network = "base"
-            view = None
-            if getattr(self.bot, "db", None) is not None:
+            view = receipt_view(reference) if reference else None
+            if not reference and getattr(self.bot, "db", None) is not None:
                 try:
                     reference = await record_operation(self.bot, user_id, "deposit", network, symbol,
                                                        amount, "credited", tx_id)

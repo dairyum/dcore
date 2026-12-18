@@ -22,8 +22,8 @@ const DISCORD_COLORS = [
   { name: 'Dark Orange', hex: '#a84300' },
   { name: 'Red', hex: '#e74c3c' },
   { name: 'Dark Red', hex: '#992d22' },
-  { name: 'Cyan', hex: '#00d4ff' },
-  { name: 'Magenta', hex: '#ff00aa' },
+  { name: 'Cyan', hex: '#ffa565' },
+  { name: 'Magenta', hex: '#cf9d95' },
   { name: 'DTEMPEST', hex: '#0099ff' },
 ]
 

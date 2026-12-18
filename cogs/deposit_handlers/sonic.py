@@ -75,48 +75,20 @@ class SonicDeposit(BaseDeposit):
     async def _check_native_balance(self, address: str, user_id: str, user_doc: dict):
         """Check S native balance on Sonic"""
         loop = asyncio.get_event_loop()
+        sync_id = f"sonic_{address.lower()}_S"
+        sync_doc = await asyncio.to_thread(self.sync_col.find_one, {"_id": sync_id})
         balance_wei = await loop.run_in_executor(
             None,
             lambda: self.w3.eth.get_balance(Web3.to_checksum_address(address))
         )
         current_bal = float(self.w3.from_wei(balance_wei, 'ether'))
-
-        sync_id = f"sonic_{address.lower()}_S"
-        sync_doc = await loop.run_in_executor(
-            None,
-            lambda: self.sync_col.find_one({"_id": sync_id})
-        )
-        last_bal = sync_doc.get("bal", 0.0) if sync_doc else 0.0
-
-        if current_bal > last_bal + 0.0001:
-            amount = current_bal - last_bal
-
-            if sync_doc or current_bal < 0.1:
-                log.info(f"SONIC S DEPOSIT: +{amount:.8f} S | Address: {address[:12]}... | User: {user_id}")
-                await self.credit_balance(user_id, "S", amount)
-
-                token_info = {"symbol": "S", "precision": 18}
-                extra = f"Network: **Sonic Mainnet**\nAddress: `{address}`\n[View on Sonicscan](https://sonicscan.org/address/{address})"
-                await self.notify_user(user_id, "S", amount, token_info, extra)
-                await self.log_deposit(user_id, "S", amount, "", address)
-
-            await loop.run_in_executor(
-                None,
-                lambda: self.sync_col.update_one(
-                    {"_id": sync_id},
-                    {"$set": {"bal": current_bal, "last_update": datetime.now(timezone.utc)}},
-                    upsert=True
-                )
-            )
-        elif current_bal < last_bal:
-            await loop.run_in_executor(
-                None,
-                lambda: self.sync_col.update_one(
-                    {"_id": sync_id},
-                    {"$set": {"bal": current_bal}},
-                    upsert=True
-                )
-            )
+        amount = await self.update_balance(
+            sync_id, sync_doc, current_bal, user_id, "S", 0.0001, initial_limit=0.1)
+        if amount is not None:
+            token_info = {"symbol": "S", "precision": 18}
+            extra = f"Network: **Sonic Mainnet**\nAddress: `{address}`\n[View on Sonicscan](https://sonicscan.org/address/{address})"
+            await self.notify_user(user_id, "S", amount, token_info, extra)
+            await self.log_deposit(user_id, "S", amount, "", address)
 
     async def _check_token_balance(self, address: str, user_id: str, token_info: dict, user_doc: dict):
         """Check ERC20 token balance on Sonic"""
@@ -132,45 +104,19 @@ class SonicDeposit(BaseDeposit):
 
         try:
             contract = self.w3.eth.contract(address=Web3.to_checksum_address(contract_addr), abi=abi)
+            sync_id = f"sonic_{address.lower()}_{symbol}"
+            sync_doc = await asyncio.to_thread(self.sync_col.find_one, {"_id": sync_id})
             balance_wei = await loop.run_in_executor(
                 None,
                 lambda: contract.functions.balanceOf(Web3.to_checksum_address(address)).call()
             )
             current_bal = float(balance_wei) / (10 ** decimals)
-
-            sync_id = f"sonic_{address.lower()}_{symbol}"
-            sync_doc = await loop.run_in_executor(
-                None,
-                lambda: self.sync_col.find_one({"_id": sync_id})
-            )
-            last_bal = sync_doc.get("bal", 0.0) if sync_doc else 0.0
-
-            if current_bal > last_bal + 0.0001:
-                amount = current_bal - last_bal
-                log.info(f"SONIC {symbol} DEPOSIT: +{amount:.6f} {symbol} | Address: {address[:12]}... | User: {user_id}")
-
-                await self.credit_balance(user_id, symbol, amount)
+            amount = await self.update_balance(
+                sync_id, sync_doc, current_bal, user_id, symbol, 0.0001)
+            if amount is not None:
                 extra = f"Network: **Sonic Mainnet**\nAddress: `{address}`\n[View on Sonicscan](https://sonicscan.org/address/{address})"
                 await self.notify_user(user_id, symbol, amount, token_info, extra)
                 await self.log_deposit(user_id, symbol, amount, "", address)
-
-                await loop.run_in_executor(
-                    None,
-                    lambda: self.sync_col.update_one(
-                        {"_id": sync_id},
-                        {"$set": {"bal": current_bal, "last_update": datetime.now(timezone.utc)}},
-                        upsert=True
-                    )
-                )
-            elif current_bal < last_bal:
-                await loop.run_in_executor(
-                    None,
-                    lambda: self.sync_col.update_one(
-                        {"_id": sync_id},
-                        {"$set": {"bal": current_bal}},
-                        upsert=True
-                    )
-                )
         except Exception as e:
             log.warning(f"Error checking Sonic {symbol} balance: {e}")
 

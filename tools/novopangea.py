@@ -10,7 +10,8 @@ import aiohttp
 import discord
 
 from tools.nft_actions import NFTActionError, transaction
-from tools.provider_access import provider_request
+from tools.provider_access import ProviderUnavailable
+from tools.wax_reads import AtomicMirrors
 
 COLLECTION = "novopangeaio"
 COLLECTION_URL = "https://wax.atomichub.io/explorer/collection/wax-mainnet/novopangeaio"
@@ -119,6 +120,7 @@ class NovoPangea:
     def __init__(self, bot, api_hosts, vault):
         self.bot, self.db, self.api_hosts, self.vault = bot, bot.db, api_hosts, vault
         self.session = None
+        self.mirrors = AtomicMirrors()
         self.api_slots = asyncio.Semaphore(2)
 
     async def close(self):
@@ -129,17 +131,14 @@ class NovoPangea:
         if self.session is None or self.session.closed:
             self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12))
         async with self.api_slots:
-            for host in self.api_hosts:
-                root = host.split("/atomicassets/")[0] + "/atomicmarket/v2" if market else host
-                try:
-                    async with provider_request(self.session, "get", root.rstrip("/") + path, params=params) as response:
-                        if response.status == 200:
-                            result = await response.json()
-                            if (isinstance(result, dict) and result.get("success")
-                                    and isinstance(result.get("data"), (dict, list))):
-                                return result["data"]
-                except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-                    continue
+            roots = [host.split("/atomicassets/")[0] + "/atomicmarket/v2" if market else host
+                     for host in self.api_hosts]
+            try:
+                result = await self.mirrors.read(self.session, roots, path, params)
+            except ProviderUnavailable:
+                result = None
+            if result is not None:
+                return result["data"]
         raise NFTActionError("WAX NFT data is temporarily unavailable. Try again later.")
 
     async def templates(self, ids):
@@ -282,7 +281,7 @@ class NovoPangea:
             "launch_id": launch_id, "user_id": user_id,
             "active": {"$not": [{"$ifNull": ["$active", False]}]},
             "generation": uuid4().hex,
-            "status": "scheduled", "due": max(now_utc().timestamp(),
+            "status": "scheduled", "minutes": launch["advance"], "due": max(now_utc().timestamp(),
                 datetime.fromisoformat(launch["starts"]).timestamp() - launch["advance"] * 60),
         }}], upsert=True)
         sub = await asyncio.to_thread(self.db["novo_launch_reminders"].find_one, {"_id": key})

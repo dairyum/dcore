@@ -69,7 +69,7 @@ class Compensate(commands.Cog):
     @commands.command(name="comp", aliases=["compensate"], description="[ADMIN] Credit tokens manually to a user's wallet")
     @app_commands.describe(
         user="User to compensate (mention or ID)",
-        token="Token symbol (WAX, DTEM, DTX, etc)",
+        token="Token symbol (WAX, NOVO, DTX, etc)",
         amount="Amount to credit",
         reason="Optional reason (shown in the log)"
     )

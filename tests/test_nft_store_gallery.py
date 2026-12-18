@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-from cogs.nft import NFTWallet
+from cogs.nft import NFTWallet, NFTMarketPaginationView
 from economy_fakes import Database
 from tools.nft_actions import StoreBuy
 from tools.nft_gallery import GalleryMedia, listing_price
@@ -16,6 +16,30 @@ def click():
 
 
 class StoreGallery(unittest.IsolatedAsyncioTestCase):
+    async def test_market_gallery_paging_and_text_fallback(self):
+        for i in range(1, 8):
+            self.add(i)
+        view = NFTMarketPaginationView(self.rows, {"status": "market_locked"}, 7,
+                                       gallery=self.wallet.gallery)
+        embed, file = await view.market_page(0)
+        self.addCleanup(file.close)
+        self.assertEqual(embed.image.url, "attachment://nft-market.jpg")
+        self.assertIn("7.25 NOVO", embed.fields[0].value)
+        self.assertIn("ID 7", file.description)
+        with Image.open(file.fp) as image:
+            self.assertEqual(image.size, (1080, 1171))
+        interaction = click()
+        await view.next_page(interaction)
+        args = interaction.edit_original_response.call_args.kwargs
+        self.assertEqual(args["attachments"][0].filename, "nft-market.jpg")
+        self.assertIn("1.25 NOVO", args["embed"].fields[0].value)
+        self.wallet.gallery.render = AsyncMock(side_effect=OSError())
+        with self.assertLogs("cogs.nft", level="ERROR"):
+            await view.prev_page(interaction)
+        args = interaction.edit_original_response.call_args.kwargs
+        self.assertEqual(args["attachments"], [])
+        self.assertIn("7.25 NOVO", args["embed"].fields[0].value)
+
     def setUp(self):
         self.wallet = NFTWallet.__new__(NFTWallet)
         db = Database()

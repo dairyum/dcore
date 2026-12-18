@@ -32,8 +32,43 @@ class ServerStats(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.update_stat_channels.start()
+        self.observe.start()
+
+    async def cog_load(self):
+        days = self.bot.db["guild_activity_days"]
+        await asyncio.to_thread(days.create_index, "expires", expireAfterSeconds=0)
+        await asyncio.to_thread(days.create_index, [("guild", 1), ("day", 1)])
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        if message.guild and not message.author.bot and not message.webhook_id:
+            from tools.admin_insights import record
+            await asyncio.to_thread(record, self.bot.db, message.guild.id, "messages", message.author.id)
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member):
+        if not member.bot:
+            from tools.admin_insights import record
+            await asyncio.to_thread(record, self.bot.db, member.guild.id, "joins")
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member):
+        if not member.bot:
+            from tools.admin_insights import record
+            await asyncio.to_thread(record, self.bot.db, member.guild.id, "leaves")
+
+    @tasks.loop(minutes=30)
+    async def observe(self):
+        from tools.admin_insights import record
+        for guild in self.bot.guilds:
+            await asyncio.to_thread(record, self.bot.db, guild.id, "samples")
+
+    @observe.before_loop
+    async def before_observe(self):
+        await self.bot.wait_until_ready()
 
     async def cog_unload(self):
+        self.observe.cancel()
         self.update_stat_channels.cancel()
 
     @property

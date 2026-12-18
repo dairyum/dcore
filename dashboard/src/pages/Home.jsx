@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
 import { DISCORD_INVITE, TOPGG_URL, STREAK_TIERS } from '../data/config'
-import { useDtemPrice } from '../hooks/useDtemPrice'
+import { Glyph } from '../components/Layout'
+import LunarEffects from '../components/LunarEffects'
 import { useApiStats } from '../hooks/useApi'
 import { useApiCommands } from '../hooks/useApi'
 import { useApi } from '../hooks/useApi'
@@ -10,11 +11,7 @@ const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 function heatColor(v, max) {
   if (!v || max <= 0) return 'rgba(255,255,255,0.04)'
   const t = Math.min(1, v / max)
-  if (t < 0.2) return 'rgba(0,212,255,0.16)'
-  if (t < 0.4) return 'rgba(0,212,255,0.42)'
-  if (t < 0.6) return 'rgba(0,255,136,0.55)'
-  if (t < 0.8) return 'rgba(255,215,0,0.7)'
-  return 'rgba(255,51,85,0.85)'
+  return 'rgba(255, 161, 81, ' + (0.2 + 0.8*t) + ')'
 }
 
 function ActivityHeatmap() {
@@ -40,7 +37,7 @@ function ActivityHeatmap() {
   return (
     <section>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#00bfff15', color: 'var(--cyan)' }}><i className="fas fa-fire"></i></div>
+        <div className="section-icon" style={{ background: '#dda77f15', color: 'var(--cyan)' }}><i className="fas fa-fire"></i></div>
         <div className="section-title">ACTIVITY HEATMAP</div>
         <div className="section-desc">LAST {data.days || 7} DAYS · COMMANDS & TRANSACTIONS</div>
       </div>
@@ -132,116 +129,72 @@ function FragmentRow({ row, d, max }) {
 
 const labelStyleInline = { fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-dim)', letterSpacing: 1, marginBottom: 8 }
 
-const features = [
-  { image: '/features/feature_mining.png', emoji: '⛏️', title: 'Mining System', desc: 'Mine blocks every hour, earn token rewards, climb streaks for XP bonuses, buy upgrades and boost your earnings. 5 ranks from Novice to Legend.', link: '/mining', icon: 'fas fa-hammer', color: 'var(--gold)' },
-  { image: '/features/feature_wallet.png', emoji: '💎', title: 'Multi-Chain Wallet', desc: 'Deposit, withdraw and hold tokens across 14 blockchains (TRON, TON, DOGE, Lightning, EVM, Solana, WAX). All balances in one place with live USD values.', link: '/commands', icon: 'fas fa-wallet', color: 'var(--cyan)' },
-  { image: '/features/feature_economy.png', emoji: '🪙', title: 'Token Economy', desc: 'Tip users, claim faucet rewards, vote on Top.gg for bonuses, and participate in airdrops. A full crypto economy inside Discord & Telegram.', link: '/commands', icon: 'fas fa-coins', color: 'var(--emerald)' },
-  { image: '/features/feature_ai.png', emoji: '🤖', title: 'AI & Image Generation', desc: 'Chat with DCORE AI, generate images with multiple models, and use the Arcee AI chatbot. Powered by cutting-edge AI models.', link: '/commands', icon: 'fas fa-robot', color: 'var(--magenta)' },
-  { image: '/features/feature_community.png', emoji: '💬', title: 'Community Tools', desc: 'Create polls, submit suggestions, report users, and send styled announcements. Full moderation and community toolkit.', link: '/commands', icon: 'fas fa-comments', color: 'var(--purple)' },
-  { image: '/features/feature_tickets.png', emoji: '🎫', title: 'Support Tickets', desc: 'Open support ticket channels, add or remove members, and get help directly in your server. Organized and efficient support flow.', link: '/commands', icon: 'fas fa-ticket', color: 'var(--orange)' },
+const shortcuts = [
+  ['Wallet', 'Manage assets', '/dashboard#wallet'],
+  ['Mining', 'Earn rewards', '/mining'],
+  ['NFT market', 'Browse listings', '/nfts/market'],
+  ['Leaderboards', 'View rankings', '/leaderboards'],
 ]
 
 export default function Home() {
-  const { price: dtemPrice, change24: dtemChange, live } = useDtemPrice()
-  const { data: stats } = useApiStats()
-  const { data: cmdData } = useApiCommands()
-  const changeClass = (dtemChange ?? 0) >= 0 ? 'up' : 'down'
-  const changeStr = `${(dtemChange ?? 0) >= 0 ? '+' : ''}${(dtemChange ?? 0).toFixed(2)}%`
-  const sections = cmdData?.sections || {}
-  const totalCmds = Object.values(sections).reduce((s, c) => s + Object.keys(c.commands).length, 0)
+  const { data: stats, loading, refetch } = useApiStats()
+  const { data: catalog } = useApiCommands()
+  const popular = catalog?.top_commands?.slice(0, 5) || []
+  const counts = [
+    ['Wallets', stats?.total_users, 1],
+    ['Transactions', stats?.total_transactions, 11],
+    ['Blocks mined', stats?.total_blocks, 2],
+    ['Miners today', stats?.active_miners, 9],
+  ]
 
   return (
-    <>
-      <section className="dc-hero">
-        <div className="dc-hero-main">
-          <h1 className="dc-hero-wordmark" aria-label="DCORE.">
-            {'DCORE'.split('').map((char, index) => (
-              <span key={index} className="dc-char" style={{ '--char-i': index }}>
-                {char}
-              </span>
-            ))}
-            <span className="dc-char dc-glow-dot" style={{ '--char-i': 5 }}>.</span>
-          </h1>
-
-          <p className="dc-hero-lede">
-            A multi-chain operating layer for <em>Discord</em>, <em>Telegram</em> and <em>Reddit</em> &mdash; wallets, mining, tips and AI in one sovereign system.
-          </p>
-
-          <div className="dc-hero-cta">
-            <a href={DISCORD_INVITE} target="_blank" rel="noopener noreferrer" className="btn-primary">
-              <i className="fab fa-discord"></i> Add to Discord
-            </a>
-            <Link to="/dashboard" className="btn-secondary">
-              <i className="fas fa-arrow-right"></i> Open Dashboard
-            </Link>
-          </div>
-
-          <div className="dc-hero-links">
-            <Link to="/commands">COMMANDS</Link>
-            <span>/</span>
-            <a href={TOPGG_URL} target="_blank" rel="noopener noreferrer">VOTE</a>
-          </div>
-        </div>
-
-        <div className="dc-hero-figure">
-          <figure className="dc-hero-portrait">
-            <img src="/hero.png" alt="DCORE Sovereign Mascot" />
-          </figure>
-          <div className="dc-hero-spec">
-            <div className="dc-spec-row">
-              <span>NETWORKS</span>
-              <b>14</b>
-            </div>
-            <div className="dc-spec-row">
-              <span>COMMANDS</span>
-              <b>{totalCmds || '159'}</b>
-            </div>
-            <div className="dc-spec-row">
-              <span>DTEM</span>
-              <b>${(dtemPrice ?? 0).toFixed(6)}</b>
-            </div>
-            <div className="dc-spec-row">
-              <span>24H</span>
-              <b className={changeClass}>{changeStr}</b>
-            </div>
-          </div>
+    <div className="orbit-home">
+      <section className="orbit-hero">
+        <LunarEffects />
+        <h1>Your crypto hub</h1>
+        <p>Manage your wallet, mine tokens and trade NFTs across your Discord community.</p>
+        <div>
+          <Link className="orbit-primary" to="/dashboard">Open dashboard <span>→</span></Link>
+          <Link className="orbit-secondary" to="/commands"><Glyph index={5}/>Commands</Link>
         </div>
       </section>
-
-      <section className="why-dtempest-section">
-        <div className="why-header">
-          <div className="why-glitch-line" />
-          <h2 className="why-title">WHY <span className="why-accent">DTEMPEST</span>?</h2>
-          <p className="why-subtitle">The only Discord bot you need for crypto, mining, AI and community tools</p>
-          <div className="why-glitch-line" />
-        </div>
-        <div className="why-grid">
-          {features.map((f, i) => (
-            <Link to={f.link} key={i} className="why-card" style={{ '--card-color': f.color, animationDelay: `${i * 0.08}s` }}>
-              <div className="why-card-scanline" />
-              <div className="why-card-visual">
-                <img src={f.image} alt={f.title} className="why-card-img" loading="lazy" />
-              </div>
-              <div className="why-card-head">
-                <div className="why-card-icon-ring">
-                  <i className={f.icon}></i>
-                </div>
-                <div className="why-card-title">{f.title}</div>
-              </div>
-              <div className="why-card-desc">{f.desc}</div>
-              <div className="why-card-cta"><span>EXPLORE</span><i className="fas fa-chevron-right"></i></div>
-              <div className="why-card-corner tl" />
-              <div className="why-card-corner tr" />
-              <div className="why-card-corner bl" />
-              <div className="why-card-corner br" />
-            </Link>
-          ))}
+      <section>
+        <h2>Quick access</h2>
+        <div className="orbit-shortcuts">
+          {shortcuts.map(([label, note, url], index) => <Link key={url} to={url}>
+            <span className="orbit-tool" aria-hidden="true" style={{backgroundPosition:
+              (index % 2 * 100) + '% ' + (index > 1 ? 100 : 0) + '%'}}/>
+            <div><strong>{label}</strong><small>{note}</small></div><span aria-hidden="true">↗</span>
+          </Link>)}
         </div>
       </section>
-
+      <div className="orbit-feed">
+        <section>
+          <h2>Network overview {stats?.timestamp && <small>Updated {new Date(stats.timestamp).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}</small>}</h2>
+          {stats ? <div className="orbit-counts">{counts.map(([label, value, icon]) =>
+            <div key={label}><Glyph index={icon}/>{label}<strong>{value?.toLocaleString() ?? '—'}</strong></div>
+          )}</div> : <p role="status">{loading ? 'Loading network activity…' : <>Network data unavailable. <button onClick={refetch}>Retry</button></>}</p>}
+        </section>
+        <section>
+          <h2>{popular.length ? 'Popular commands' : 'Command shortcuts'}<Link to="/commands">View all →</Link></h2>
+          {(popular.length ? popular : [
+            {command:'register',desc:'Create a wallet'}, {command:'balance',desc:'Check your portfolio'},
+            {command:'mine',desc:'Start mining'}, {command:'tip',desc:'Send a tip'}, {command:'nft',desc:'Manage your collection'}
+          ]).map(c => <Link className="orbit-row" key={c.command} to={'/commands?q=' + encodeURIComponent(c.command)}>
+            <Glyph index={5}/><b>/{c.command}</b><span>{c.desc || c.total?.toLocaleString() + ' uses'}</span>
+          </Link>)}
+        </section>
+      </div>
+      <ActivityHeatmap />
+      <div className="orbit-more">
+        <Link to="/nfts/market">NFT stores ↗</Link><Link to="/nfts#raffles">Raffles ↗</Link>
+        <Link to="/commands?q=ai">AI tools ↗</Link><Link to="/commands?q=ticket">Support tickets ↗</Link>
+        <a href={TOPGG_URL} target="_blank" rel="noopener noreferrer">Vote on Top.gg ↗</a>
+        <a href={DISCORD_INVITE} target="_blank" rel="noopener noreferrer">Add to Discord ↗</a>
+      </div>
       <section>
         <div className="section-header">
-          <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-hammer"></i></div>
+          <div className="section-icon" style={{ background: '#e7bd8815', color: 'var(--gold)' }}><i className="fas fa-hammer"></i></div>
           <div className="section-title">MINING SYSTEM</div>
           <Link to="/mining" className="section-desc" style={{ textDecoration: 'none', color: 'var(--cyan)' }}>FULL DETAILS →</Link>
         </div>
@@ -282,17 +235,15 @@ export default function Home() {
         </div>
       </section>
 
-      <ActivityHeatmap />
-
       <section>
         <div className="section-header">
-          <div className="section-icon" style={{ background: '#ff00aa12', color: 'var(--magenta)' }}><i className="fab fa-discord"></i></div>
+          <div className="section-icon" style={{ background: '#cf9d9512', color: 'var(--magenta)' }}><i className="fab fa-discord"></i></div>
           <div className="section-title">GET STARTED</div>
           <div className="section-desc">3 EASY STEPS</div>
         </div>
         <div className="grid-3" style={{ gap: 20 }}>
           {[
-            { step: '01', title: 'Add to Server', desc: 'Click "Add to Discord" and select your server. DTEMPEST needs minimal permissions to get started.', icon: 'fab fa-discord', color: 'var(--accent)' },
+            { step: '01', title: 'Add to Server', desc: 'Click "Add to Discord" and select your server. Review the requested permissions before authorizing DCORE.', icon: 'fab fa-discord', color: 'var(--accent)' },
             { step: '02', title: 'Register Wallet', desc: 'Use /register to create your wallet. Get a personal deposit address for each supported chain.', icon: 'fas fa-wallet', color: 'var(--violet)' },
             { step: '03', title: 'Start Earning', desc: 'Mine with /mine, claim /faucet rewards, /vote on Top.gg, or deposit tokens. Build your empire!', icon: 'fas fa-rocket', color: 'var(--gold)' },
           ].map(s => (
@@ -305,6 +256,6 @@ export default function Home() {
           ))}
         </div>
       </section>
-    </>
+    </div>
   )
 }

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useLocation } from 'react-router-dom'
+import { useState, useEffect } from 'react'
 import { useApiCommands } from '../hooks/useApi'
 
 const fmtCount = (n) => {
@@ -64,7 +65,9 @@ function UsageBadge({ count }) {
 }
 
 export default function Commands() {
+  const location = useLocation()
   const [search, setSearch] = useState('')
+  useEffect(() => { setSearch(new URLSearchParams(location.search).get('q') || '') }, [location.key, location.search])
   const [collapsed, setCollapsed] = useState({})
   const { data, loading } = useApiCommands()
 
@@ -93,7 +96,7 @@ export default function Commands() {
   return (
     <>
       <div className="page-hero">
-        <h1 className="page-title">COMMANDS</h1>
+        <h1 className="page-title">Commands</h1>
         <p className="page-subtitle">
           Interactive command docs. Use slash prefix <code className="page-code">/</code> or custom prefix. Click any command to copy it.
         </p>
@@ -120,7 +123,7 @@ export default function Commands() {
       {topCommands.length > 0 && (
         <section style={{ marginTop: 32 }}>
           <div className="section-header">
-            <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-crown"></i></div>
+            <div className="section-icon" style={{ background: '#e7bd8815', color: 'var(--gold)' }}><i className="fas fa-crown"></i></div>
             <div className="section-title">MOST POPULAR</div>
             <div className="section-desc">LIVE USAGE DATA</div>
           </div>

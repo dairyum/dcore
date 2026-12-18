@@ -197,7 +197,7 @@ async def get_doge_balance(address: str) -> float:
             if r.status == 200:
                 data = await r.json()
                 # Balance en Koinu (1 DOGE = 100,000,000 Koinu)
-                final_balance = data.get("final_balance", 0)
+                final_balance = data["final_balance"]
                 return float(final_balance) / 100_000_000.0
     except Exception as e:
         log.debug(f"BlockCypher DOGE balance error for {address}: {e}")
@@ -209,12 +209,12 @@ async def get_doge_balance(address: str) -> float:
             if r.status == 200:
                 data = await r.json()
                 addr_info = data.get("data", {}).get(address, {}).get("address", {})
-                bal = addr_info.get("balance", 0)
+                bal = addr_info["balance"]
                 return float(bal) / 100_000_000.0
     except Exception as e:
         log.debug(f"Blockchair DOGE balance error for {address}: {e}")
 
-    return 0.0
+    raise RuntimeError("No reliable DOGE balance response")
 
 
 async def send_doge(from_address: str, to_address: str, private_key: str, amount_doge: float) -> tuple:

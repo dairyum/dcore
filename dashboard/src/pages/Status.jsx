@@ -100,7 +100,7 @@ export default function Status() {
   return (
     <>
       <div className="page-hero">
-        <h1 className="page-title">ECOSYSTEM STATUS</h1>
+        <h1 className="page-title">Ecosystem status</h1>
         <p className="page-subtitle">
           Live status for bots, blockchain networks and external APIs that power DCORE. Checked automatically, updated every minute.
         </p>

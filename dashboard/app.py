@@ -33,6 +33,7 @@ from tools.ratelimit import is_cooldown_exempt
 from tools.admin_access import panel_admin as _is_admin
 from tools.guild_policy import read_policy
 from tools.guild_policy_web import policy_routes
+from tools.nft_web_market import market_routes
 
 load_dotenv(PROJECT_ENV)
 
@@ -192,6 +193,7 @@ def _get_dashboard_url():
 def auth_discord():
     state = secrets.token_urlsafe(32)
     session['oauth_state'] = state
+    session['return_to_market'] = request.args.get('next') == 'market'
     redirect_uri = _get_redirect_uri()
     session['used_redirect_uri'] = redirect_uri
     params = {
@@ -235,6 +237,8 @@ def auth_callback():
     }
     session['user_token'] = _encrypt_payload(payload)
     session.permanent = True
+    if session.pop("return_to_market", False):
+        return redirect(f"{base_url}/nfts/market")
     return redirect(f"{base_url}/dashboard")
 
 
@@ -540,6 +544,7 @@ SUPPORT_SERVER = os.getenv("SUPPORT_SERVER", "https://discord.gg/tempest")
 TOPGG_URL = os.getenv("TOPGG_URL", "https://top.gg/bot/1131700243071783013")
 
 db = open_database()
+app.register_blueprint(market_routes(db, get_current_user, DASHBOARD_BASE_URL))
 
 ALCOR_WAX_TOKENS = {
     "WAX": "wax-eosio.token", "SHIT": "shit-meta33matrix", "DTX": "dtx-tempestgame1",
@@ -654,6 +659,8 @@ def get_all_prices():
             'change_24h': round(change, 2) if change is not None else None,
             'ts': now,
         }
+        if t.get("blockchain") == "wax":
+            entry["slug"] = wax_token_ids(sym, t.get("contract_address") or t.get("contract"), ALCOR_WAX_TOKENS)[0]
         price_cache[key] = entry
         prices.append(entry)
     return prices
@@ -680,7 +687,7 @@ COMMAND_SECTIONS = {
             "portfolio": {"desc": "Visual asset distribution chart", "example": "/portfolio"},
             "deposit": {"desc": "Get your deposit address", "example": "/deposit WAX"},
             "withdraw": {"desc": "Withdraw tokens to external wallet", "example": "/withdraw WAX 10 address"},
-            "tip": {"desc": "Send tokens to another user, role or group", "example": "/tip @user 10 DTEM"},
+            "tip": {"desc": "Send tokens to another user, role or group", "example": "/tip @user 10 NOVO"},
             "tipdm [on|off|status]": {"desc": "Toggle incoming tip DMs across all servers, including anonymous tips; channel mentions stay enabled", "example": "/tipdm off"},
             "tipa": {"desc": "Send an anonymous tip", "example": "/tipa @user 5 WAX"},
             "tiprain": {"desc": "Start a token rain event (admin)", "example": "/tiprain"},
@@ -696,14 +703,14 @@ COMMAND_SECTIONS = {
         "icon": "fa-hammer",
         "commands": {
             "mine": {"desc": "Mine a block and earn tokens", "example": "/mine"},
-            "mine_boost": {"desc": "Buy a temporary mining boost", "example": "/mine_boost 2"},
-            "mine_stats": {"desc": "View your mining statistics", "example": "/mine_stats"},
+            "mine_boost": {"desc": "See the free server XP drive or buy a personal boost for 1–24 hours", "example": "/mine_boost 2"},
+            "mine_stats": {"desc": "Chart production over 7, 15 or 30 days", "example": "/mine_stats 15"},
             "mine_compare": {"desc": "Compare mining stats with another user", "example": "/mine_compare @user"},
-            "mine_streak": {"desc": "View your mining streak", "example": "/mine_streak"},
-            "mine_leaderboard": {"desc": "View top miners", "example": "/mine_leaderboard"},
-            "mine_upgrades": {"desc": "Compare GPU, CPU, RAM and cooling levels and their next upgrade prices in NOVO", "example": "/mine_upgrades"},
+            "mine_streak": {"desc": "Check your mining streak, automatic shields and next XP milestone", "example": "/mine_streak"},
+            "mine_leaderboard": {"desc": "Rank miners by week, month, season or all time", "example": "/mine_leaderboard season"},
+            "mine_upgrades": {"desc": "Simulate 24h production and compare GPU, CPU, RAM and cooling upgrades in NOVO", "example": "/mine_upgrades"},
             "mine_upgrade": {"desc": "Preview and install a virtual PC component with NOVO", "example": "/mine_upgrade CPU"},
-            "minedash": {"desc": "Open the mining workshop to craft decor, inspect rare trophies, or download a postcard", "example": "/minedash"},
+            "minedash": {"desc": "Choose a station, spend workshop credits, prestige, craft decor and view trophies", "example": "/minedash"},
             "mine_config": {"desc": "Configure server mining rewards (admin)", "example": "/mine_config"},
             "mine_config_reset": {"desc": "Reset server mining to default random (admin)", "example": "/mine_config_reset"},
         }
@@ -745,7 +752,7 @@ COMMAND_SECTIONS = {
             "radio join / leave": {"desc": "Join or leave the DJ lineup", "example": "/radio join"},
             "radio choose": {"desc": "Current DJ: pick the next queued track", "example": "/radio choose 2"},
             "radio next / pause / resume / stop": {"desc": "Playback controls for the host and current DJ", "example": "/radio next"},
-            "giveaway": {"desc": "Start a token giveaway with auto draw (admin)", "example": "/giveaway DTEM 100 1 10"},
+            "giveaway": {"desc": "Start a token giveaway with auto draw (admin)", "example": "/giveaway NOVO 100 1 10"},
             "hug": {"desc": "Give someone a warm hug with a GIF", "example": "/hug @user"},
             "pet": {"desc": "Pet someone gently with a GIF", "example": "/pet @user"},
             "kiss": {"desc": "Send a kiss to someone with a GIF", "example": "/kiss @user"},
@@ -777,7 +784,7 @@ COMMAND_SECTIONS = {
         "icon": "fa-coins",
         "commands": {
             "supported": {"desc": "List all supported tokens", "example": "/supported"},
-            "sales": {"desc": "Check latest DTEM sales on Alcor", "example": "/sales"},
+            "sales": {"desc": "Check latest NOVO sales on Alcor", "example": "/sales"},
             "gas": {"desc": "Check gas prices on multiple chains", "example": "/gas"},
             "exchange": {"desc": "Convert between tokens and/or real currencies (USD, EUR, local currencies...)", "example": "/exchange 100 WAX USD"},
             "price": {"desc": "Check token price with 24h chart", "example": "/price WAX"},
@@ -853,13 +860,20 @@ COMMAND_SECTIONS = {
         "icon": "fa-palette",
         "commands": {
             "nft deposit": {"desc": "Get your permanent WAX NFT memo. Reuse it for each transfer to the vault.", "example": "/nft deposit"},
+            "nft profile": {"desc": "Opt into a public collector showcase or view a member", "example": "/nft profile public:True"},
+            "nft store wish": {"desc": "Manage private asset or template listing alerts", "example": "/nft store wish action:add kind:template target:12345"},
+            "nft offer trade": {"desc": "Propose a direct exchange of 1–5 assets on each side", "example": "/nft offer trade member:@User give:123 receive:456"},
+            "nft offer respond": {"desc": "Review and accept or cancel a trade", "example": "/nft offer respond trade_id:ID action:accept"},
+            "nft offer counter": {"desc": "Propose new terms and expiry", "example": "/nft offer counter offer_id:ID price:10 token:WAX hours:12"},
+            "nft launch calendar": {"desc": "Monthly calendar with personal reminders", "example": "/nft launch calendar month:2027-01"},
+            "nft launch remind": {"desc": "Set your own lead time in minutes or cancel with zero", "example": "/nft launch remind launch_id:ID minutes:30"},
             "nft balance": {"desc": "View your NFT collection", "example": "/nft balance"},
             "nft info": {"desc": "Look up a specific NFT", "example": "/nft info 1099511627776"},
             "nft claim": {"desc": "Recheck a deposit by asset ID. The transfer memo must match your account.", "example": "/nft claim 1099511627776"},
             "nft pending": {"desc": "Check your own pending NFT deposits", "example": "/nft pending"},
             "nft withdraw": {"desc": "Send an NFT to an external WAX wallet", "example": "/nft withdraw 1099511627776 wax.address"},
             "nft collections": {"desc": "See which collections are blocked, if any", "example": "/nft collections"},
-            "nft sell": {"desc": "List one of your NFTs for sale on the marketplace", "example": "/nft sell 1099511627776 50 DTEM"},
+            "nft sell": {"desc": "List one of your NFTs for sale on the marketplace", "example": "/nft sell 1099511627776 50 NOVO"},
             "nft unlist": {"desc": "Cancel your marketplace listing", "example": "/nft unlist 1099511627776"},
             "nft market": {"desc": "Browse NFTs currently for sale", "example": "/nft market"},
             "nft buy": {"desc": "Buy an NFT listed on the marketplace", "example": "/nft buy 1099511627776"},
@@ -923,8 +937,8 @@ COMMAND_SECTIONS = {
         "description": "Give away tokens to whoever joins in time, or to whoever answers first",
         "icon": "fa-gift",
         "commands": {
-            "airdrop": {"desc": "Drop tokens split between everyone who joins in time", "example": "/airdrop 100 DTEM 5m"},
-            "triviadrop": {"desc": "Multiple-choice trivia — correct answers split the pool", "example": "/triviadrop 100 DTEM 45s"},
+            "airdrop": {"desc": "Drop tokens split between everyone who joins in time", "example": "/airdrop 100 NOVO 5m"},
+            "triviadrop": {"desc": "Multiple-choice trivia — correct answers split the pool", "example": "/triviadrop 100 NOVO 45s"},
         }
     },
     "stats": {
@@ -975,6 +989,7 @@ COMMAND_SECTIONS = {
 @app.route('/status')
 @app.route('/dashboard')
 @app.route('/nfts')
+@app.route('/nfts/market')
 @app.route('/creators/<subpath>')
 @app.route('/server-settings')
 @app.route('/login')
@@ -1026,13 +1041,13 @@ def api_stats():
     airdrop_total_value = sum(a.get('amount', 0) for a in active_airdrops)
     airdrop_total_participants = sum(len(a.get('participants', [])) for a in active_airdrops)
 
-    dtem_price = None
-    dtem_change = None
+    novo_price = None
+    novo_change = None
     all_prices = get_all_prices()
     for p in all_prices:
-        if p['symbol'] == 'DTEM':
-            dtem_price = p['price']
-            dtem_change = p['change_24h']
+        if p['symbol'] == 'NOVO' and p['blockchain'] == 'wax' and p.get('slug') == ALCOR_WAX_TOKENS['NOVO']:
+            novo_price = p['price']
+            novo_change = p['change_24h']
             break
 
     bot_info = bot_stats_col.find_one({"_id": "stats"})
@@ -1054,8 +1069,8 @@ def api_stats():
         "airdrop_total_value": airdrop_total_value,
         "airdrop_total_participants": airdrop_total_participants,
         "tx_types": tx_types,
-        "dtem_price": dtem_price,
-        "dtem_change": dtem_change,
+        "novo_price": novo_price,
+        "novo_change": novo_change,
         "timestamp": datetime.now(timezone.utc).isoformat()
     })
 
@@ -2391,7 +2406,6 @@ def api_user_nfts():
     uid = user['user_id']
     
     nfts_col = db['user_nfts']
-    marketplace_col = db['nft_listings']
     
     from tools.nft_deposits import inventory_query
     fields = {"_id": 0, "asset_id": 1, "collection": 1, "schema_name": 1, "name": 1,
@@ -2399,7 +2413,7 @@ def api_user_nfts():
               "data.data.img": 1, "data.data.image": 1, "data.schema.schema_name": 1}
     nfts = list(nfts_col.find(inventory_query(uid), fields).sort("deposited_at", -1))
     collections = list(db['nft_collections'].find({"owner": uid}, {'_id': 0}).limit(20))
-    marketplace = list(marketplace_col.find({"status": "active"}, {'_id': 0}).sort("created_at", -1).limit(50))
+    listing_count = sum(row.get("status") == "market_locked" for row in nfts)
     
     for nft in nfts:
         raw = nft.pop("data", None) or {}
@@ -2414,7 +2428,7 @@ def api_user_nfts():
     return jsonify({
         "nfts": clean_mongo(nfts),
         "collections": clean_mongo(collections),
-        "marketplace": clean_mongo(marketplace),
+        "listing_count": listing_count,
     })
 
 

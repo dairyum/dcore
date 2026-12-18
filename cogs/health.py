@@ -76,6 +76,8 @@ def reminder_text(kind, rng=None):
 class Health(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self._network_lock = asyncio.Lock()
+        self._network_sample = None
         self.check_health.start()
 
     @property
@@ -141,7 +143,7 @@ class Health(commands.Cog):
         await self.bot.wait_until_ready()
 
     # ------------------------------------------------------------- commands
-    @commands.hybrid_group(name="health", description="💚 Recordatorios de descanso, agua y estiramiento",
+    @commands.hybrid_group(name="health", description="Estado de redes blockchain y recordatorios saludables",
                            fallback="status")
     async def health(self, ctx):
         await self.health_status(ctx)
@@ -157,6 +159,20 @@ class Health(commands.Cog):
             embed.add_field(name=TYPE_LABELS[t], value="✅" if sub[t] else "❌", inline=True)
         embed.set_footer(text=f"Silencio {sub['quiet_start']:02d}:00–{sub['quiet_end']:02d}:00 UTC")
         await ctx.send(embed=embed)
+
+    @health.command(name="networks", description="Blockchain RPC response status and latency by network")
+    async def networks(self, ctx):
+        from tools.network_health import snapshot
+        await ctx.defer(ephemeral=True)
+        async with self._network_lock:
+            if not self._network_sample or time.monotonic() - self._network_sample[0] >= 60:
+                lines = await snapshot()
+                self._network_sample = time.monotonic(), datetime.now(timezone.utc), lines
+            _, stamp, lines = self._network_sample
+        embed = discord.Embed(title="Blockchain providers", description="\n".join(lines), timestamp=stamp,
+                              color=0x4278D4)
+        embed.set_footer(text="Provider reachability · 60 s cache · Slow from 2 s · Does not confirm transfers")
+        await ctx.send(embed=embed, ephemeral=True)
 
     @health.command(name="enable", description="Activar o desactivar tus recordatorios")
     async def health_enable(self, ctx, on: bool):

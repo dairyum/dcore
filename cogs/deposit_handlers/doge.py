@@ -56,20 +56,12 @@ class DogeDeposit(BaseDeposit):
                 continue
 
             try:
-                current_bal = await get_doge_balance(addr)
-
                 sync_id = f"doge_{addr}_DOGE"
-                sync_doc = await loop.run_in_executor(
-                    None,
-                    lambda: self.sync_col.find_one({"_id": sync_id})
-                )
-                last_bal = sync_doc.get("bal", 0.0) if sync_doc else 0.0
-
-                if current_bal > last_bal + 0.5:  # Umbral minimo de 0.5 DOGE
-                    amount = current_bal - last_bal
-                    log.info(f"DOGE DEPOSIT: +{amount:.4f} DOGE | Address: {addr[:12]}... | User: {uid}")
-
-                    await self.credit_balance(uid, "DOGE", amount)
+                sync_doc = await asyncio.to_thread(self.sync_col.find_one, {"_id": sync_id})
+                current_bal = await get_doge_balance(addr)
+                amount = await self.update_balance(
+                    sync_id, sync_doc, current_bal, uid, "DOGE", 0.5)
+                if amount is not None:
                     token_info = {"symbol": "DOGE", "precision": 4}
                     extra = (
                         f"Network: **Dogecoin Mainnet 🐕**\n"
@@ -78,24 +70,6 @@ class DogeDeposit(BaseDeposit):
                     )
                     await self.notify_user(uid, "DOGE", amount, token_info, extra)
                     await self.log_deposit(uid, "DOGE", amount, "", addr)
-
-                    await loop.run_in_executor(
-                        None,
-                        lambda: self.sync_col.update_one(
-                            {"_id": sync_id},
-                            {"$set": {"bal": current_bal, "last_update": datetime.now(timezone.utc)}},
-                            upsert=True
-                        )
-                    )
-                elif current_bal < last_bal:
-                    await loop.run_in_executor(
-                        None,
-                        lambda: self.sync_col.update_one(
-                            {"_id": sync_id},
-                            {"$set": {"bal": current_bal}},
-                            upsert=True
-                        )
-                    )
             except Exception as e:
                 log.error(f"DOGE check error for {addr[:12]}...: {e}")
 

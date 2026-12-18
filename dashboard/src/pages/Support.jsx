@@ -1,3 +1,4 @@
+import { SatelliteHero } from '../components/LunarEffects'
 import { DISCORD_INVITE, PARENT_BRAND, SUPPORT_SERVER, TOPGG_URL } from '../data/config'
 
 const supportSteps = [
@@ -19,32 +20,21 @@ export default function Support() {
   return (
     <>
       <div className="page-hero support-page-hero">
-        <h1 className="page-title">SUPPORT</h1>
+        <h1 className="page-title">Support</h1>
         <p className="page-subtitle">
           DCORE is part of {PARENT_BRAND}. NovoPangea is the official Discord server for DCORE support.
         </p>
       </div>
 
-      <section className="support-discord-hub" aria-labelledby="discord-support-title">
-        <div className="support-discord-mark" aria-hidden="true"><i className="fab fa-discord"></i></div>
-        <div className="support-discord-copy">
-          <p className="support-kicker">Official community</p>
-          <h2 id="discord-support-title">Official DCORE support on NovoPangea</h2>
-          <p>Join the official Discord server for community help, bug reports, updates, and guidance from people who use DCORE every day.</p>
-          <div className="support-discord-actions">
-            <a href={SUPPORT_SERVER} target="_blank" rel="noopener" className="btn-primary">
-              <i className="fab fa-discord"></i> Join NovoPangea Discord
-            </a>
-            <a href={DISCORD_INVITE} target="_blank" rel="noopener" className="btn-secondary">
-              <i className="fas fa-plus"></i> Add DCORE to a server
-            </a>
-          </div>
+      <SatelliteHero aria-labelledby="discord-support-title">
+        <small>OFFICIAL COMMUNITY</small>
+        <h2 id="discord-support-title">NovoPangea</h2>
+        <p>Ask the community a question, report an issue or open a private support ticket on Discord.</p>
+        <div>
+          <a href={SUPPORT_SERVER} target="_blank" rel="noopener" className="orbit-primary">Join Discord ↗</a>
+          <a href={DISCORD_INVITE} target="_blank" rel="noopener" className="orbit-secondary">Add DCORE ↗</a>
         </div>
-        <div className="support-discord-status">
-          <i className="fas fa-circle"></i>
-          Official support channel
-        </div>
-      </section>
+      </SatelliteHero>
 
       <section className="support-guide" aria-labelledby="support-guide-title">
         <div className="section-header">

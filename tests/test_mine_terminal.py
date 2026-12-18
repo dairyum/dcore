@@ -44,20 +44,25 @@ class MineTerminalTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(ImageChops.difference(installed.crop(gpu_bay), upgraded.crop(gpu_bay)).getbbox())
             self.assertIsNone(ImageChops.difference(empty.crop(cpu_bay), installed.crop(cpu_bay)).getbbox())
 
-    async def test_live_rig_sends_a_single_gif_without_claiming_payment(self):
+    async def test_live_rig_replaces_loading_with_gif_and_receipt(self):
         message = SimpleNamespace(edit=AsyncMock())
-        ctx = SimpleNamespace(send=AsyncMock(return_value=message))
+        bot = SimpleNamespace(_help_emojis={'loading': '<:dcore_loading:123>'})
+        ctx = SimpleNamespace(bot=bot, send=AsyncMock(return_value=message))
         levels = {'efficiency': 3}
         with patch('tools.mine_terminal.asyncio.sleep', new_callable=AsyncMock), \
              patch('tools.mine_terminal.mining_animation', wraps=mining_animation) as render:
             self.assertIs(await show_mining_rig(ctx, 'GPU Lv 3', levels), message)
         render.assert_called_once_with(levels, ())
         ctx.send.assert_awaited_once()
-        payload = ctx.send.await_args.kwargs
+        self.assertIn('<:dcore_loading:123> Starting your mining rig', ctx.send.await_args.kwargs['content'])
+        message.edit.assert_awaited_once()
+        payload = message.edit.await_args.kwargs
+        self.assertIsNone(payload['content'])
         self.assertEqual(payload['embed'].image.url, 'attachment://dcore-rig-live.gif')
         self.assertIn('GPU Lv 3', payload['embed'].fields[0].value)
         self.assertNotIn('credited', payload['embed'].description)
-        message.edit.assert_not_awaited()
+        await publish_mining_result(ctx, message, [discord.Embed(title='Block credited')], [], None)
+        self.assertEqual(message.edit.await_args.kwargs['embeds'][0].title, 'Block credited')
 
     def test_event_lighting_and_crt_animation_differ_for_rare_blocks_and_overclock(self):
         screen = (554, 92, 596, 111)
@@ -81,11 +86,11 @@ class MineTerminalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_attachment_permission_preserves_the_live_embed(self):
         error = discord.Forbidden(SimpleNamespace(status=403, reason='Forbidden'), 'Missing permission')
-        message = SimpleNamespace()
-        ctx = SimpleNamespace(send=AsyncMock(side_effect=[error, message]))
+        message = SimpleNamespace(edit=AsyncMock(side_effect=[error, None]))
+        ctx = SimpleNamespace(send=AsyncMock(return_value=message))
         self.assertIs(await show_mining_rig(ctx, 'GPU Lv 0'), message)
-        self.assertNotIn('file', ctx.send.await_args.kwargs)
-        self.assertFalse(ctx.send.await_args.kwargs['embed'].image.url)
+        self.assertEqual(message.edit.await_args.kwargs['attachments'], [])
+        self.assertFalse(message.edit.await_args.kwargs['embed'].image.url)
 
     async def test_deleted_session_message_keeps_completed_receipt(self):
         error = discord.NotFound(SimpleNamespace(status=404, reason='Not Found'), 'Deleted')

@@ -1,9 +1,12 @@
 import discord
+from tools import nft_exchange as exchange
+from tools import nft_marketplace as market
 from tools.admin_access import bot_admin
 from discord.ext import commands, tasks
 from discord.ui import Button, View
 import aiohttp
 import asyncio
+from contextlib import asynccontextmanager
 import os
 import sys
 import logging
@@ -22,7 +25,8 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from price import get_token_price
 from cogs.mine import create_onchain_tx
 from tools.help_branding import DASHBOARD_URL, SUPPORT_URL
-from tools.nft_gallery import GalleryMedia, PAGE_SIZE as GALLERY_PAGE_SIZE, listing_price
+from tools.embeds import send_loading
+from tools.nft_gallery import GALLERY_COLOR, GalleryMedia, PAGE_SIZE as GALLERY_PAGE_SIZE, listing_price
 from tools.nft_deposits import NFTDeposits, VAULT, inventory_query
 from tools.novopangea import NovoPangea, LaunchReminderButton
 from tools.holder_roles import HolderRoles, validate_role
@@ -192,7 +196,7 @@ class NFTBalancePaginationView(View):
             timestamp=datetime.now(timezone.utc)
         )
         if pending_count:
-            embed.description = f"⏳ {pending_count} awaiting claim — use `/nft pending` to see them."
+            embed.description = f"{pending_count} awaiting claim — use `/nft pending` to see them."
 
         thumb = next((_nft_image(n) for n in page_nfts if _nft_image(n)), None)
         if thumb:
@@ -200,7 +204,7 @@ class NFTBalancePaginationView(View):
 
         for nft_data in page_nfts:
             status = nft_data.get("status", "")
-            status_emoji = "⏳" if status == "pending_claim" else "✅"
+            status_emoji = "Pending ·" if status == "pending_claim" else "✅"
             collection = nft_data.get("collection_display") or nft_data.get("collection", "Unknown")
             embed.add_field(
                 name=f"{status_emoji} {nft_data.get('name', 'Unnamed')[:100]}",
@@ -253,16 +257,38 @@ class NFTBalancePaginationView(View):
         await self._safe_edit(interaction)
 
 
+@asynccontextmanager
+async def _loading_gallery(ctx, title, description, *, ephemeral=False):
+    message = await send_loading(ctx, title, description, ephemeral=ephemeral)
+    try:
+        async with asyncio.timeout(60):
+            yield message
+    except Exception:
+        logger.exception("Could not load NFT gallery: %s", title)
+        await message.edit(content="Could not load the NFTs. Please try again shortly.",
+                           embed=None, attachments=[], view=None)
+
+
+async def _show_gallery(message, view, payload):
+    embed, file = payload
+    try:
+        await message.edit(content=None, embed=embed, view=view, attachments=[file] if file else [])
+    finally:
+        if file:
+            file.close()
+
+
 class NFTMarketPaginationView(View):
     """Browsing the marketplace isn't gated to one user like /nft balance —
     anyone can page through active listings, so there's no _check_user here."""
 
-    def __init__(self, collection, query: dict, count: int, per_page: int = 6, *, store=None):
+    def __init__(self, collection, query: dict, count: int, per_page: int = 6, *, store=None, gallery=None):
         super().__init__(timeout=180)
         self.collection = collection
         self.query = query
         self.count = count
         self.store = store
+        self.gallery = gallery
         self.page_lock = asyncio.Lock()
         self.per_page = per_page
         self.current_page = 0
@@ -291,6 +317,14 @@ class NFTMarketPaginationView(View):
         while True:
             anchor = self.page_starts[page]
             query = self.query
+            front = []
+            featured = self.store[1].get("products", []) if self.store else []
+            if featured:
+                if page == 0:
+                    front = await asyncio.to_thread(lambda: list(self.collection.find(
+                        {**self.query, "asset_id": {"$in": featured}})))
+                    front.sort(key=lambda row: featured.index(row["asset_id"]))
+                query = {**query, "asset_id": {"$nin": featured}}
             if anchor:
                 stamp, row_id = anchor
                 older = [{"listed_at": stamp, "_id": {"$lt": row_id}}]
@@ -299,7 +333,7 @@ class NFTMarketPaginationView(View):
                     if isinstance(stamp, datetime):
                         older.append({"listed_at": {"$type": "string"}})
                 query = {"$and": [query, {"$or": older}]}
-            page_listings = await asyncio.to_thread(
+            page_listings = front + await asyncio.to_thread(
                 lambda: list(self.collection.find(query)
                              .sort([("listed_at", -1), ("_id", -1)])
                              .limit(self.per_page + 1))
@@ -333,36 +367,49 @@ class NFTMarketPaginationView(View):
             self.add_item(following)
         return await cog._store_payload(listings, store, self.current_page, self.total_pages)
 
-    async def get_embed_for_page(self, page: int) -> discord.Embed:
-        page_listings = await self._page_listings(page)
+    def _market_embed(self, page_listings):
         self._update_buttons()
         embed = discord.Embed(
-            title=f"🛒 NFT Marketplace ({self.count} listed)",
-            description="Buy with `/nft buy <asset_id>` — sell yours with `/nft sell`.",
-            color=EMBED_COLOR,
-            timestamp=datetime.now(timezone.utc)
+            title=f"NFT Market · {self.count} listed",
+            description=("Buy with `/nft buy <asset_id>` · Sell with `/nft sell`" if page_listings
+                         else "No listings match these filters."),
+            color=GALLERY_COLOR,
         )
-        thumb = next((_nft_image(n) for n in page_listings if _nft_image(n)), None)
-        if thumb:
-            embed.set_thumbnail(url=thumb)
-
         for nft_data in page_listings:
             collection = nft_data.get("collection_display") or nft_data.get("collection", "Unknown")
-            price = nft_data.get("list_price")
-            token = nft_data.get("list_token")
+            mint = f" · #{nft_data['mint']}" if nft_data.get("mint") else ""
             embed.add_field(
-                name=f"🎨 {nft_data.get('name', 'Unnamed')[:100]}",
+                name=f"🎨 {str(nft_data.get('name') or 'Unnamed')[:100]}",
                 value=(
-                    f"📁 {collection}\n"
-                    f"💰 **{price} {token}**\n"
-                    f"👤 <@{nft_data.get('user_id')}>\n"
-                    f"`{nft_data.get('asset_id')}`" + (f" · Mint #{nft_data['mint']}" if nft_data.get("mint") else "")
+                    f"{collection}{mint}\n"
+                    f"**{listing_price(nft_data)}** · `{nft_data['asset_id']}`\n"
+                    f"{nft_data.get('rarity') or 'Unrated'} · {str(nft_data.get('listed_at') or '')[:10]} · <@{nft_data.get('user_id')}>"
                 ),
                 inline=True
             )
 
-        embed.set_footer(text=f"DTEMPEST NFT Market • Page {self.current_page + 1}/{self.total_pages}")
+        embed.set_footer(text=f"DCORE · Page {self.current_page + 1}/{self.total_pages}")
         return embed
+
+    async def get_embed_for_page(self, page: int) -> discord.Embed:
+        return self._market_embed(await self._page_listings(page))
+
+    async def market_page(self, page):
+        page_listings = await self._page_listings(page)
+        embed = self._market_embed(page_listings)
+        if not page_listings or not self.gallery:
+            return embed, None
+        cards = [{"nft": row, "price": listing_price(row)} for row in page_listings]
+        try:
+            data = await self.gallery.render(cards, self.current_page, self.total_pages, market=True)
+            alt = " | ".join(f"{c['nft'].get('name') or 'NFT'} · {c['price']} · ID {c['nft']['asset_id']}"
+                             for c in cards)
+            file = discord.File(data, filename="nft-market.jpg", description=alt[:1024])
+        except Exception:
+            logger.exception("Could not render NFT marketplace gallery")
+            return embed, None
+        embed.set_image(url="attachment://nft-market.jpg")
+        return embed, file
 
     async def _change_page(self, interaction: discord.Interaction, step: int):
         await interaction.response.defer()
@@ -370,13 +417,10 @@ class NFTMarketPaginationView(View):
             target = min(max(0, self.current_page + step), self.total_pages - 1)
             file = None
             try:
-                if self.store:
-                    embed, file = await self.store_page(target)
-                    await interaction.edit_original_response(embed=embed, view=self if self.children else None,
-                                                             attachments=[file] if file else [])
-                else:
-                    embed = await self.get_embed_for_page(target)
-                    await interaction.edit_original_response(embed=embed, view=self)
+                render = self.store_page if self.store else self.market_page
+                embed, file = await render(target)
+                await interaction.edit_original_response(embed=embed, view=self if self.children else None,
+                                                         attachments=[file] if file else [])
             except discord.NotFound:
                 pass
             finally:
@@ -509,6 +553,11 @@ class NFTWallet(commands.Cog):
                        ("store_guild",), ("user_id",)):
             keys = [("status", 1), *((field, 1) for field in fields), *market_order]
             await asyncio.to_thread(self.user_nfts.create_index, keys)
+        await asyncio.to_thread(self.user_nfts.create_index, [("status", 1), ("template_id", 1), *market_order])
+        await asyncio.to_thread(self.bot.db["nft_wishes"].create_index, [("checked", 1)])
+        await asyncio.to_thread(self.bot.db["nft_floor_samples"].create_index, [("market", 1), ("day", -1)])
+        await asyncio.to_thread(self.bot.db["transactions"].create_index, [("type", 1), ("asset_ids", 1), ("timestamp", -1)],
+                                partialFilterExpression={"type": "nft_sale"})
         self.check_nft_deposits.start()
         self.bot.add_dynamic_items(LaunchReminderButton)
         self.novopangea_tick.start()
@@ -590,7 +639,8 @@ class NFTWallet(commands.Cog):
                                                        "order": "desc", "sort": "created"})
 
     def _sync_get_user_nfts(self, user_id: str):
-        return list(self.user_nfts.find(inventory_query(user_id)).sort("deposited_at", -1))
+        rows = list(self.user_nfts.find(inventory_query(user_id)).sort("deposited_at", -1))
+        return market.pinned(self.bot.db, user_id, rows) if hasattr(self, "bot") else rows
 
     async def _scan_deposits(self, **kwargs):
         blocked = await _load_blocked_collections(self.bot.db, strict=True)
@@ -858,6 +908,7 @@ class NFTWallet(commands.Cog):
             embed = discord.Embed(
                 title="🎨 NFT Commands",
                 description=(
+                    "/nft profile · /nft offer trade · /nft store wish · /nft launch calendar\n"
                     "`/nft deposit` - Get your permanent WAX NFT memo\n"
                     "`/nft balance` - View your NFTs\n"
                     "`/nft withdraw` - Send an NFT out\n"
@@ -1181,14 +1232,13 @@ class NFTWallet(commands.Cog):
     @nft_group.command(name="market", description="Browse NFTs currently for sale")
     @discord.app_commands.describe(collection="Filter by collection name (optional)")
     async def nft_market(self, ctx: commands.Context, collection: str = None,
-                         token: str = None, min_price: float = None, max_price: float = None):
+                         token: str = None, min_price: float = None, max_price: float = None,
+                         rarity: str = None, max_age_days: int = None, template: str = None):
         if self.user_nfts is None:
             embed = discord.Embed(title="❌ Database Error", description="NFT database not ready.", color=ERROR_COLOR)
             await ctx.send(embed=embed, ephemeral=True)
             return
 
-        await ctx.defer()
-        loop = asyncio.get_event_loop()
         query = {"status": "market_locked"}
         if collection:
             query["collection"] = collection.lower()
@@ -1204,13 +1254,19 @@ class NFTWallet(commands.Cog):
         if prices:
             query["list_price"] = prices
 
-        count = await loop.run_in_executor(None, self.user_nfts.count_documents, query)
-        if not count:
-            await ctx.send("📭 No listings match these filters.")
-            return
-
-        view = NFTMarketPaginationView(self.user_nfts, query, count)
-        await ctx.send(embed=await view.get_embed_for_page(0), view=view)
+        try:
+            market.filters(query, rarity, max_age_days)
+        except NFTActionError as exc:
+            return await ctx.send(str(exc), ephemeral=True)
+        if template:
+            query["template_id"] = template.strip()
+        async with _loading_gallery(ctx, "Loading NFT market…", "Checking listings and prices.") as message:
+            count = await asyncio.to_thread(self.user_nfts.count_documents, query)
+            if not count:
+                await message.edit(content="📭 No listings match these filters.")
+                return
+            view = NFTMarketPaginationView(self.user_nfts, query, count, GALLERY_PAGE_SIZE, gallery=self.gallery)
+            await _show_gallery(message, view, await view.market_page(0))
 
     async def _complete_nft_purchase(self, nft):
         purchase = nft["purchase"]
@@ -1255,7 +1311,7 @@ class NFTWallet(commands.Cog):
             token_symbol=token, amount=price, precision=purchase["precision"],
             description=f"NFT purchase: {nft.get('name', 'Unnamed NFT')} ({nft['asset_id']})",
             guild_id=purchase["guild_id"], channel_id=purchase["channel_id"],
-            operation_id=purchase_id,
+            operation_id=purchase_id, extra={"asset_ids": [nft["asset_id"]]},
         )
         result = await asyncio.to_thread(self.user_nfts.update_one, lock, {
             "$set": {"user_id": purchase["buyer"], "status": "deposited",
@@ -1373,7 +1429,7 @@ class NFTWallet(commands.Cog):
             tx_hash = await self._complete_nft_purchase(locked)
         except Exception:
             logger.exception("NFT purchase %s will be retried", purchase["id"])
-            await msg.edit(content="⏳ Purchase pending. The bot will resume it automatically.",
+            await msg.edit(content="Purchase pending. The bot will resume it automatically.",
                            embed=None, view=None)
             return
         if not tx_hash:
@@ -1640,6 +1696,23 @@ class NFTWallet(commands.Cog):
         if image:
             embed.set_image(url=image)
         view = discord.ui.View()
+        uid = str(interaction.user.id)
+        pins = await asyncio.to_thread(self.bot.db["nft_favorites"].find_one, {"_id": uid}) or {}
+        pinned = asset_id in pins.get("pins", [])
+        button = Button(label="Unpin favorite" if pinned else "Pin favorite", style=discord.ButtonStyle.primary)
+
+        async def toggle(click):
+            if str(click.user.id) != uid:
+                return await click.response.send_message("Open your own inventory.", ephemeral=True)
+            try:
+                await asyncio.to_thread(market.pin, self.bot.db, uid, asset_id, not pinned)
+            except NFTActionError as exc:
+                return await click.response.send_message(str(exc), ephemeral=True)
+            button.disabled = True
+            await click.response.edit_message(content="Saved. Refresh /nft balance to see your six latest pins.", view=view)
+
+        button.callback = toggle
+        view.add_item(button)
         if nft.get("status") == "deposited":
             view.add_item(GiftRecipient(self, asset_id))
             embed.add_field(name="Actions", value=f"`/nft sell {asset_id}` · `/nft airdrop {asset_id}` · `/nft withdraw {asset_id}`")
@@ -1647,10 +1720,12 @@ class NFTWallet(commands.Cog):
 
     @nft_group.command(name="gift", description="Give one of your NFTs to another Discord member")
     @discord.app_commands.autocomplete(asset_id=_available_nft_choices)
-    async def nft_gift(self, ctx, asset_id: str, recipient: discord.Member):
-        await self._gift_nft(ctx, asset_id, recipient)
+    async def nft_gift(self, ctx, asset_id: str, recipient: discord.Member, message: str = "", surprise: bool = False):
+        await self._gift_nft(ctx, asset_id, recipient, message, surprise)
 
-    async def _gift_nft(self, ctx, asset_id, recipient):
+    async def _gift_nft(self, ctx, asset_id, recipient, message="", surprise=False):
+        if len(message) > 400:
+            return await ctx.send("Use up to 400 characters.", ephemeral=True)
         sender, receiver = str(ctx.author.id), str(recipient.id)
         if sender == receiver or recipient.bot:
             await ctx.send("Choose another person to receive the NFT.", ephemeral=True)
@@ -1661,7 +1736,7 @@ class NFTWallet(commands.Cog):
             await ctx.send("That NFT is unavailable.", ephemeral=True)
             return
         if not await confirm_nft_action(ctx, discord.Embed(
-            title="Confirm NFT gift", description=f"Give **{nft.get('name', 'NFT')}** (`{asset_id}`) to {recipient.mention}?"
+            title="Confirm NFT gift", description=f"Give **{nft.get('name', 'NFT')}** (`{asset_id}`) to {recipient.mention}?" + (f"\nGift card by DM · {discord.utils.escape_markdown(message)}" if surprise or message else "")
         )):
             return
         query["_id"] = nft["_id"]
@@ -1670,14 +1745,27 @@ class NFTWallet(commands.Cog):
         if not result.modified_count:
             await ctx.send("That NFT is no longer available.", ephemeral=True)
             return
-        await ctx.send(f"Gift sent to {recipient.mention}.", ephemeral=True)
+        notice = ""
+        if surprise or message:
+            delivered = await market.gift_card(recipient, ctx.author, nft, message)
+            notice = " Surprise card delivered." if delivered else " Card DM unavailable. The NFT was transferred."
+        await ctx.send(f"Gift sent to {recipient.mention}." + notice, ephemeral=True)
         await self._sync_user_nft_roles(sender)
         await self._sync_user_nft_roles(receiver)
+
+    @nft_group.command(name="profile", description="View a collector showcase or opt in to sharing your collection stats")
+    async def nft_profile(self, ctx, member: discord.User = None, public: bool = None):
+        await market.profile(self, ctx, member, public)
 
     @nft_group.group(name="store", description="Browse and configure NFT stores")
     async def nft_store(self, ctx):
         if ctx.invoked_subcommand is None:
             await self._show_nft_store(ctx)
+
+    @nft_store.command(name="wish", description="Manage private market alerts by asset ID or template ID")
+    async def nft_wish(self, ctx, action: Literal["list", "add", "remove"] = "list",
+                       kind: Literal["asset", "template"] = "asset", target: str = None):
+        await market.wishlist(self, ctx, action, kind, target)
 
     @nft_store.command(name="browse", description="Browse the server store or a creator's catalog")
     async def nft_store_browse(self, ctx, creator: discord.User = None):
@@ -1709,22 +1797,26 @@ class NFTWallet(commands.Cog):
     async def _store_payload(self, listings, store=None, page=0, pages=1):
         """Use the same artwork cache and layout for catalogs and purchase previews."""
         preview = store is None
-        embed = discord.Embed(color=0x8874EF)
+        embed = discord.Embed(color=GALLERY_COLOR)
         if preview:
             nft = listings[0]
             embed.description = (f"**{listing_price(nft)}** · Seller <@{nft['user_id']}>"
                                  f" · Asset ID `{nft['asset_id']}`")
         else:
             embed.title = store["name"]
+            embed.description = store.get("description") or None
             if not listings:
-                embed.description = "No NFTs listed yet."
+                embed.description = ((embed.description or "") + "\nNo NFTs listed yet.").strip()
                 if store.get("banner"):
                     embed.set_image(url=store["banner"])
                 return embed, None
             if store.get("banner"):
                 embed.set_thumbnail(url=store["banner"])
             if store.get("collections"):
-                embed.description = "Featured · " + ", ".join(store["collections"])
+                embed.description = ((embed.description or "") + "\nFeatured · " + ", ".join(store["collections"])).strip()
+            picks = [r["asset_id"] for r in listings if r["asset_id"] in store.get("products", [])]
+            if picks:
+                embed.add_field(name="Staff picks", value=" · ".join(picks), inline=False)
             if pages > 1:
                 embed.set_footer(text=f"Page {page + 1}/{pages}")
 
@@ -1782,7 +1874,14 @@ class NFTWallet(commands.Cog):
     @commands.guild_only()
     @commands.has_permissions(manage_guild=True)
     async def nft_store_setup(self, ctx, name: str, channel: discord.TextChannel,
-                              banner: str = None, featured: str = ""):
+                              banner: str = None, featured: str = "", description: str = "",
+                              products: str = "", cover: Literal["lantern", "orbit"] = None):
+        try:
+            products = asset_ids(products) if products.strip() else []
+        except NFTActionError as exc:
+            return await ctx.send(str(exc), ephemeral=True)
+        if len(products) > 5 or len(description) > 600 or (banner and cover):
+            return await ctx.send("Choose one cover, up to five featured asset IDs and a description up to 600 characters.", ephemeral=True)
         collections = list(dict.fromkeys(part.strip().lower() for part in featured.split(",") if part.strip()))
         if not name.strip() or len(name) > 100 or len(collections) > 10 or any(
             not re.fullmatch(r"[a-z1-5.]{1,12}", item) for item in collections
@@ -1790,14 +1889,32 @@ class NFTWallet(commands.Cog):
             await ctx.send("Use a name up to 100 characters, an HTTPS banner URL and up to 10 WAX collections.", ephemeral=True)
             return
         await ctx.defer(ephemeral=True)
+        if products:
+            scope = [{"store_guild": str(ctx.guild.id)}, {"collection": {"$in": collections}}]
+            choices = await asyncio.to_thread(lambda: list(self.user_nfts.find({
+                "status": "market_locked", "$or": scope, "asset_id": {"$in": products}}, {"asset_id": 1})))
+            if {r["asset_id"] for r in choices} != set(products):
+                return await ctx.send("Choose active listings in this server or its featured collections.", ephemeral=True)
         await asyncio.to_thread(self.bot.db["nft_stores"].update_one, {"_id": str(ctx.guild.id)},
-            {"$set": {"name": name.strip(), "banner": banner, "collections": collections, "channel": channel.id}},
+            {"$set": {"name": name.strip(), "banner": banner, "collections": collections, "channel": channel.id,
+                      "products": products, "description": description.strip(), "cover": cover}},
             upsert=True)
-        embed = discord.Embed(title=name, description="Browse listings and buy NFTs from the store.", color=EMBED_COLOR)
+        embed = discord.Embed(title=name, description=description.strip() or "Browse listings and buy NFTs from the store.", color=EMBED_COLOR)
         if banner:
             embed.set_image(url=banner)
         try:
-            await channel.send(embed=embed, view=self.nft_store_panel)
+            if cover:
+                from contextlib import closing
+                filename = cover + ".png"
+                embed.set_image(url="attachment://" + filename)
+                with closing(discord.File(market.ART / filename, filename=filename)) as art:
+                    post = await channel.send(embed=embed, file=art, view=self.nft_store_panel)
+                if post.attachments:
+                    await asyncio.to_thread(self.bot.db["nft_stores"].update_one,
+                        {"_id": str(ctx.guild.id), "cover": cover},
+                        {"$set": {"banner": post.attachments[0].url}})
+            else:
+                await channel.send(embed=embed, view=self.nft_store_panel)
         except discord.HTTPException:
             await ctx.send("Store saved. I couldn't post its button in the selected channel.", ephemeral=True)
             return
@@ -1864,10 +1981,12 @@ class NFTWallet(commands.Cog):
     @nft_group.group(name="offer", description="Make and manage offers on listed NFTs")
     async def nft_offer(self, ctx):
         if ctx.invoked_subcommand is None:
-            await ctx.send("Use /nft offer make, list, accept or reject.", ephemeral=True)
+            await ctx.send("Use /nft offer make, counter, list, accept, reject, trade or respond.", ephemeral=True)
 
-    @nft_offer.command(name="make", description="Make a 24-hour offer on a listed NFT")
-    async def nft_offer_make(self, ctx, asset_id: str, price: float, token: str):
+    @nft_offer.command(name="make", description="Make a timed offer on a listing (1–168 hours)")
+    async def nft_offer_make(self, ctx, asset_id: str, price: float, token: str, hours: int = 24):
+        if not 1 <= hours <= 168:
+            return await ctx.send("Choose 1–168 hours.", ephemeral=True)
         try:
             token = self._nft_price(price, token)
         except NFTActionError as exc:
@@ -1884,19 +2003,63 @@ class NFTWallet(commands.Cog):
             "_id": offer_id, "seller": listing["user_id"], "buyer": buyer, "asset_id": asset_id,
             "snapshot": {key: listing.get(key) for key in ("_id", "listed_at", "listing_id")},
             "price": price, "token": token, "status": "open",
-            "expires": (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(),
+            "expires": exchange.expiry(hours), "turn": listing["user_id"], "revision": uuid4().hex,
+            "history": [{"by": buyer, "price": price, "token": token, "at": exchange.now().isoformat()}],
         })
         await ctx.send(f"Offer sent. ID: `{offer_id}`. The seller can find it with /nft offer list.", ephemeral=True)
 
-    @nft_offer.command(name="list", description="Show active offers you made or received")
-    async def nft_offer_list(self, ctx):
+    @nft_offer.command(name="trade", description="Exchange 1–5 NFT IDs per side, separated by commas")
+    async def nft_trade(self, ctx, member: discord.Member, give: str, receive: str, hours: int = 24):
+        await exchange.propose(self, ctx, member, give, receive, hours)
+
+    @nft_offer.command(name="respond", description="Review and confirm or cancel a direct NFT exchange")
+    async def nft_respond(self, ctx, trade_id: str, action: Literal["accept", "cancel"]):
+        await exchange.respond(self, ctx, trade_id, action)
+
+    @nft_offer.command(name="counter", description="Counter the latest offer with new terms")
+    async def nft_counter(self, ctx, offer_id: str, price: float, token: str, hours: int = 24):
+        uid = str(ctx.author.id)
+        orders = self.bot.db["nft_offers"]
+        row = await asyncio.to_thread(orders.find_one, exchange.open_query(offer_id, uid))
+        if not row or exchange.turn(row) != uid:
+            return await ctx.send("No active offer awaiting your response.", ephemeral=True)
+        try:
+            token = self._nft_price(price, token)
+            exchange.expiry(hours)
+            card = discord.Embed(title="Confirm new terms", description=exchange.terms(
+                {**row, "price": price, "token": token}, uid) + f" · Valid for {hours} hours")
+            if not await confirm_nft_action(ctx, card):
+                return
+            await asyncio.to_thread(exchange.counter, orders, row, uid, price, token, hours)
+        except NFTActionError as exc:
+            return await ctx.send(str(exc), ephemeral=True)
+        await ctx.send("Counteroffer saved. Track it in /nft offer list.", ephemeral=True)
+        await exchange.notify(self.bot, row["buyer"] if uid == row["seller"] else row["seller"],
+                              f"New counteroffer for NFT {row['asset_id']} · /nft offer list")
+
+    @nft_offer.command(name="list", description="Active offers, exchanges or full negotiation by offer ID")
+    async def nft_offer_list(self, ctx, offer_id: str = None):
         user = str(ctx.author.id)
-        offers = await asyncio.to_thread(lambda: list(self.bot.db["nft_offers"].find(
-            {"$or": [{"buyer": user}, {"seller": user}], "status": "open",
-             "expires": {"$gt": datetime.now(timezone.utc).isoformat()}}
-        ).sort("expires", -1).limit(12)))
-        lines = [f"`{row['_id']}` · {'Incoming' if row['seller'] == user else 'Outgoing'} · NFT `{row['asset_id']}` · {row['price']} {row['token']}" for row in offers]
-        await ctx.send("\n".join(lines) or "No active offers.", ephemeral=True)
+        now = exchange.now().isoformat()
+        orders = self.bot.db["nft_offers"]
+        parties = [{"buyer": user}, {"seller": user}]
+        if offer_id:
+            row = await asyncio.to_thread(orders.find_one, {"_id": offer_id, "$or": parties})
+            if not row:
+                return await ctx.send("Offer not found.", ephemeral=True)
+            history = row.get("history") or [{**row, "by": row["buyer"]}]
+            status = "expired" if row["status"] == "open" and row["expires"] <= now else row["status"]
+            text = [f"NFT {row['asset_id']} · {status} · expires {row['expires'][:16]} UTC"]
+            text.extend(f"{i}. <@{r['by']}> · {r['price']} {r['token']} · {r.get('at','')[:16]}" for i, r in enumerate(history, 1))
+        else:
+            active = {"status": "open", "expires": {"$gt": now}}
+            offers = await asyncio.to_thread(lambda: list(orders.find({**active, "$or": parties}).sort("expires", 1).limit(12)))
+            trades = await asyncio.to_thread(lambda: list(self.bot.db["nft_trades"].find({
+                **active, "$or": [{"sender": user}, {"recipient": user}]}).sort("expires", 1).limit(10)))
+            text = [f"{r['_id']} · {exchange.terms(r, user)} · {'Your turn' if exchange.turn(r) == user else 'Waiting'} · {r['expires'][:16]} UTC" for r in offers]
+            text.extend(f"Trade {r['_id']} · <@{r['sender']}> → <@{r['recipient']}> · {r['expires'][:16]} UTC" for r in trades)
+        await ctx.send(embed=discord.Embed(title="NFT negotiations", description="\n".join(text) or "No active offers or exchanges."),
+                       ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @nft_offer.command(name="reject", description="Decline a received offer or cancel your own")
     async def nft_offer_reject(self, ctx, offer_id: str):
@@ -1934,26 +2097,26 @@ class NFTWallet(commands.Cog):
     @nft_offer.command(name="accept", description="Accept an offer and settle it at the offered price")
     async def nft_offer_accept(self, ctx, offer_id: str):
         orders = self.bot.db["nft_offers"]
-        selector = {"_id": offer_id, "seller": str(ctx.author.id), "status": "open",
-                    "expires": {"$gt": datetime.now(timezone.utc).isoformat()}}
-        offer = await asyncio.to_thread(orders.find_one, selector)
-        if not offer:
-            await ctx.send("No active offer for you.", ephemeral=True)
-            return
+        uid = str(ctx.author.id)
+        offer = await asyncio.to_thread(orders.find_one, exchange.open_query(offer_id, uid))
+        if not offer or exchange.turn(offer) != uid:
+            return await ctx.send("No active offer awaiting your response.", ephemeral=True)
+        selector = exchange.offer_selector(offer, uid)
         if not await confirm_nft_action(ctx, discord.Embed(title="Accept NFT offer?",
-            description=f"Sell NFT `{offer['asset_id']}` for **{offer['price']} {offer['token']}**?")):
+                description=exchange.terms(offer, uid) + "?")):
             return
         def settle(session):
             selector["expires"]["$gt"] = datetime.now(timezone.utc).isoformat()
             current = orders.find_one(selector, session=session)
             if not current:
-                raise NFTActionError("This offer is no longer active.")
+                raise NFTActionError("This offer expired or the terms changed. Review /nft offer list.")
             asset = self.user_nfts.find_one({**current["snapshot"], "user_id": current["seller"],
                                              "status": "market_locked"}, session=session)
             if not asset:
                 raise NFTActionError("The listing changed. Ask for a new offer.")
             self._nft_checkout(current, [asset], session)
-            orders.update_one(selector, {"$set": {"status": "accepted"}}, session=session)
+            if not orders.update_one(selector, {"$set": {"status": "accepted"}}, session=session).modified_count:
+                raise NFTActionError("Offer changed. Nothing transferred.")
         await self._settle_nft_order(ctx, offer, settle)
 
     async def _settle_nft_order(self, ctx, order, settle):
@@ -2242,6 +2405,10 @@ class NFTWallet(commands.Cog):
                 await self._publish_raffle_result(raffle)
             except Exception:
                 logger.exception("Could not publish raffle %s", raffle["_id"])
+        try:
+            await market.wish_alerts(self.bot)
+        except Exception:
+            logger.exception("Wishlist checks will resume on the next scan")
         await self._send_nft_alerts()
 
     @nft_group.group(name="launch", description="NovoPangea launches and countdown reminders")
@@ -2295,6 +2462,54 @@ class NFTWallet(commands.Cog):
         ).sort("starts", 1).limit(15)))
         lines = [f"**{row['name']}** · <t:{int(datetime.fromisoformat(row['starts']).timestamp())}:R>\n`{row['_id']}`" for row in rows]
         await ctx.send("\n".join(lines) or "No upcoming launches in this server.", ephemeral=True)
+
+    @nft_launch.command(name="calendar", description="See this server's launches by month (YYYY-MM) with your reminders")
+    @commands.guild_only()
+    async def nft_calendar(self, ctx, month: str = None, page: int = 1):
+        await ctx.defer(ephemeral=True)
+        try:
+            first = datetime.strptime(month or exchange.now().strftime("%Y-%m"), "%Y-%m").replace(tzinfo=timezone.utc)
+            end = (first + timedelta(days=32)).replace(day=1)
+        except (ValueError, OverflowError):
+            return await ctx.send("Use a month such as 2027-01.", ephemeral=True)
+        if not 1 <= page <= 100:
+            return await ctx.send("Choose page 1–100.", ephemeral=True)
+        def load():
+            launches = list(self.bot.db["novo_launches"].find({"guild": ctx.guild.id, "cancelled": False,
+                "starts": {"$gte": first.isoformat(), "$lt": end.isoformat()}})
+                .sort([("starts", 1), ("_id", 1)]).skip((page - 1) * 12).limit(13))
+            reminders = {r["launch_id"]: r for r in self.bot.db["novo_launch_reminders"].find({
+                "user_id": str(ctx.author.id), "active": True, "launch_id": {"$in": [r["_id"] for r in launches]}})}
+            return launches, reminders
+        rows, reminders = await asyncio.to_thread(load)
+        embed = discord.Embed(title=f"Launch calendar · {first:%B %Y} UTC · {page}", color=EMBED_COLOR,
+                              description="Use /nft launch remind with the ID and minutes before launch." if rows else "No launches on this page.")
+        for row in rows[:12]:
+            starts = datetime.fromisoformat(row["starts"])
+            sub = reminders.get(row["_id"])
+            note = f" · {sub['status']} ({sub.get('minutes', row['advance'])} min)" if sub else ""
+            embed.add_field(name=f"{starts:%d %b} · {row['name']}", value=f"<t:{int(starts.timestamp())}:F>{note}\n{row['_id']}", inline=False)
+        if len(rows) > 12:
+            embed.set_footer(text=f"More launches · page {page + 1}")
+        await ctx.send(embed=embed, ephemeral=True)
+
+    @nft_launch.command(name="remind", description="Set a personal DM 1–10080 minutes before launch, or 0 to cancel")
+    @commands.guild_only()
+    async def nft_remind(self, ctx, launch_id: str, minutes: int):
+        await ctx.defer(ephemeral=True)
+        row = await asyncio.to_thread(self.bot.db["novo_launches"].find_one,
+            {"_id": launch_id, "guild": ctx.guild.id, "cancelled": False})
+        if not row or not 0 <= minutes <= 10080:
+            return await ctx.send("Choose a launch in this server and 0–10080 minutes.", ephemeral=True)
+        due = datetime.fromisoformat(row["starts"]).timestamp() - minutes * 60
+        if minutes and due <= exchange.now().timestamp():
+            return await ctx.send("That reminder time has passed. Choose a shorter lead time.", ephemeral=True)
+        uid = str(ctx.author.id)
+        await asyncio.to_thread(self.bot.db["novo_launch_reminders"].update_one, {"_id": f"{launch_id}:{uid}"},
+            {"$set": {"launch_id": launch_id, "user_id": uid, "minutes": minutes, "active": bool(minutes),
+                      "generation": uuid4().hex, "due": due, "status": "scheduled" if minutes else "cancelled"},
+             "$unset": {"lease": "", "lease_until": ""}}, upsert=True)
+        await ctx.send(f"Reminder set for <t:{int(due)}:F>." if minutes else "Reminder cancelled.", ephemeral=True)
 
     @nft_launch.command(name="show", description="Open a launch card and subscribe to its reminder")
     @commands.guild_only()
@@ -2496,9 +2711,14 @@ class NFTWallet(commands.Cog):
         card = discord.Embed(title=row["name"], color=EMBED_COLOR,
             description=f"**{len(row['templates']) - len(missing)}/{len(row['templates'])} templates collected**\n"
                         "Includes your DCORE inventory and the external WAX account verified in your passport.")
+        sources = await asyncio.to_thread(market.sources, self.bot.db, missing)
         for template in row["templates"]:
+            tid = str(template["id"])
+            location = ""
+            if template["id"] in missing_ids:
+                location = "\n" + sources.get(tid, f"[Check AtomicHub](https://wax.atomichub.io/market?collection_name=novopangeaio&template_id={tid})")
             card.add_field(name=("Missing · " if template["id"] in missing_ids else "Collected · ") + template["name"],
-                           value=f"Template `{template['id']}`", inline=False)
+                           value=f"Template `{tid}`{location}", inline=False)
         view = discord.ui.View(timeout=300)
         if missing:
             view.add_item(MissingFollowButton(self.novopangea, user_id, set_id))
@@ -2578,21 +2798,14 @@ class NFTWallet(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
             return
 
-        await ctx.defer(ephemeral=True)
-        refreshed = await self.refresh_deposits()
-        nfts = await asyncio.to_thread(self._sync_get_user_nfts, user_id)
-        from tools.nft_inventory import NFTInventoryView
-        view = NFTInventoryView(ctx, nfts, self)
-        view.sync_pending = not refreshed
-        embed, file = await view.payload()
-        try:
-            if file:
-                await ctx.send(embed=embed, view=view, file=file, ephemeral=True)
-            else:
-                await ctx.send(embed=embed, view=view, ephemeral=True)
-        finally:
-            if file:
-                file.close()
+        async with _loading_gallery(ctx, "Loading your NFTs…", "Preparing your gallery and artwork.",
+                                    ephemeral=True) as message:
+            refreshed = await self.refresh_deposits()
+            nfts = await asyncio.to_thread(self._sync_get_user_nfts, user_id)
+            from tools.nft_inventory import NFTInventoryView
+            view = NFTInventoryView(ctx, nfts, self)
+            view.sync_pending = not refreshed
+            await _show_gallery(message, view, await view.payload())
 
     @nft_group.command(name="info", description="Look up a specific NFT")
     async def nft_info(self, ctx: commands.Context, asset_id: str):
@@ -2602,12 +2815,16 @@ class NFTWallet(commands.Cog):
         try:
             nft = await self.novopangea.api("/assets/" + asset_id)
         except NFTActionError as exc:
-            return await ctx.send(str(exc), ephemeral=True)
+            history = await asyncio.to_thread(market.sales, self.bot.db, asset_id)
+            return await ctx.send(embed=discord.Embed(title=f"NFT {asset_id} · DCORE sales",
+                description=f"{exc}\n{history}", color=EMBED_COLOR), ephemeral=True)
         if str(nft.get("asset_id")) != asset_id:
             return await ctx.send("WAX could not confirm that asset ID.", ephemeral=True)
         collection = nft.get("collection") or {}
         embed = discord.Embed(title=str(nft.get("name") or "NFT")[:256], color=EMBED_COLOR)
         embed.add_field(name="Asset ID", value=asset_id)
+        embed.add_field(name="Individual sales · DCORE · last 30", value=await asyncio.to_thread(
+            market.sales, self.bot.db, asset_id), inline=False)
         embed.add_field(name="Collection", value=collection.get("collection_name") or "Unknown")
         embed.add_field(name="On-chain owner", value=nft.get("owner") or "Unknown")
         if image := _nft_image(nft):
@@ -2768,6 +2985,15 @@ class NFTWallet(commands.Cog):
 
     @tasks.loop(seconds=30)
     async def holder_role_tick(self):
+        # Web purchases enqueue only after a successful MongoDB commit.
+        try:
+            jobs = self.bot.db["nft_role_refresh"]
+            for job in await asyncio.to_thread(lambda: list(jobs.find({}).limit(10))):
+                for uid in job["users"]:
+                    await self._sync_user_nft_roles(uid)
+                await asyncio.to_thread(jobs.delete_one, {"_id": job["_id"]})
+        except Exception:
+            logger.exception("Web NFT role refresh will retry")
         # Complete hourly passes in small batches; do not wait an hour between batches.
         try:
             await self.holder_roles.sweep()

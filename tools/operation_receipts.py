@@ -47,6 +47,8 @@ def review_required(row):
 
 def operation_details(row):
     status = STATUS["review"] if review_required(row) else STATUS[row["status"]]
+    if row.get("reversed_by"):
+        status = "Duplicate credit reversed. The original deposit is unaffected."
     return (f"{row['kind'].title()} · {row['amount']} {row['token']} · {row['network'].upper()}\n"
             f"Receipt: {row['_id']}\nStatus: {status}\n"
             f"Transaction: {str(row.get('tx_id') or 'Not available')[:160]}")
@@ -88,7 +90,9 @@ class ReceiptButton(discord.ui.DynamicItem[discord.ui.Button], template=r"wallet
                     if click.user.id != interaction.user.id:
                         await click.response.send_message("This receipt belongs to another user.", ephemeral=True)
                         return
-                    await click.client.get_cog("Tickets").create_ticket(click, operation_details(row))
+                    await click.client.get_cog("Tickets").create_ticket(
+                        click, operation_details(row), category="withdraw" if row["kind"].startswith("withdraw") else row["kind"],
+                        details={"operation": row["_id"]})
                 button.callback = open_ticket
                 view.add_item(button)
         await interaction.followup.send(embed=embed, view=view if view.children else None, ephemeral=True)

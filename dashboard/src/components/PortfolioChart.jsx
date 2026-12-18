@@ -4,10 +4,11 @@ import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js'
 ChartJS.register(ArcElement, Tooltip, Legend)
 
 export default function PortfolioChart({ balances, tokenIcon }) {
-  const top = balances.filter(b => b.usd_value > 0).slice(0, 8)
+  const priced = balances.filter(b => b.usd_value > 0)
+  const top = priced.slice(0, 8)
   if (top.length === 0) return null
-  const othersVal = balances.slice(8).reduce((s, b) => s + b.usd_value, 0)
-  const bgColors = ['#00d4ff', '#ff00aa', '#ffd700', '#00ff88', '#a855f7', '#ff8800', '#ff3355', '#6b82a6']
+  const othersVal = priced.slice(8).reduce((s, b) => s + Number(b.usd_value), 0)
+  const bgColors = ['#ffa45f', '#98a9ba', '#e2c89a', '#79baab', '#bbaacb', '#af7553', '#cd8a8e', '#a1a7af']
 
   // Chart.js's built-in legend can only draw plain text on the canvas — for
   // custom Discord emoji tokens, b.emoji is a raw <:name:id> string, which
@@ -15,7 +16,7 @@ export default function PortfolioChart({ balances, tokenIcon }) {
   // real DOM below instead lets it show the same token icon images as the
   // Token Balances list (tokenIcon/img), not the emoji code.
   const legendItems = top.map((b, i) => ({
-    icon: tokenIcon(b), emoji: String(b.emoji || '🪙'), symbol: String(b.symbol ?? ''), color: bgColors[i],
+    icon: tokenIcon(b), emoji: String(b.emoji || ''), symbol: String(b.symbol ?? ''), color: bgColors[i],
   }))
   const data = top.map(b => b.usd_value)
   if (othersVal > 0) {
@@ -26,11 +27,11 @@ export default function PortfolioChart({ balances, tokenIcon }) {
   const labels = legendItems.map(l => l.symbol)
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 16, height: 220 }}>
-      <div style={{ flex: '0 0 200px', height: 200 }}>
+    <div className="orbit-distribution">
+      <div style={{ flex: '0 1 190px', minWidth: 0, maxWidth: '100%', height: 190 }}>
         <Doughnut data={{
           labels,
-          datasets: [{ data, backgroundColor: bgColors, borderColor: '#0a0a0b', borderWidth: 2, hoverBorderColor: '#6ee7f0' }]
+          datasets: [{ data, backgroundColor: bgColors, borderColor: '#0a0a0b', borderWidth: 2, hoverBorderColor: '#ffdec2' }]
         }} options={{
           responsive: true, maintainAspectRatio: false, cutout: '65%',
           plugins: {

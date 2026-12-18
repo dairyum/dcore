@@ -20,6 +20,7 @@ import Verify from './pages/Verify'
 import EmbedBuilder from './pages/EmbedBuilder'
 import ServerSettings from './pages/ServerSettings'
 import NFTs from './pages/NFTs'
+import NFTMarket from './pages/NFTMarket'
 import CreatorProfile from './pages/CreatorProfile'
 const Admin = lazy(() => import('./pages/Admin'))
 import Legal from './pages/Legal'
@@ -33,6 +34,7 @@ import './styles.css'
 import './theme-v3.css'
 import './theme-v4.css'
 import './workspace-nav.css'
+import './orbit.css'
 
 const Mining = lazy(() => import('./pages/Mining'))
 
@@ -62,6 +64,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/embed-builder" element={<EmbedBuilder />} />
               <Route path="/server-settings" element={<ServerSettings />} />
+              <Route path="/nfts/market" element={<NFTMarket />} />
               <Route path="/nfts" element={<NFTs />} />
               <Route path="/creators/:creatorId" element={<CreatorProfile />} />
               <Route path="/admin" element={<Suspense fallback={<p role="status">Loading admin…</p>}><Admin /></Suspense>} />

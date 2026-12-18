@@ -1,9 +1,10 @@
 import { Component, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import LunarEffects, { SatelliteHero } from '../components/LunarEffects'
 import { useAuth } from '../hooks/AuthContext'
 import { useApi } from '../hooks/useApi'
 import { useWeb3Wallet } from '../hooks/useWeb3Wallet'
 import { WalletConnectModal } from '../components/WalletConnectModal'
-const rankColors = { Novice: '#6b82a6', Miner: '#00d4ff', Veteran: '#00ff88', Elite: '#ffd700', Legend: '#ff00aa' }
+const rankColors = { Novice: '#6b82a6', Miner: '#ffa565', Veteran: '#8acaab', Elite: '#e7bd88', Legend: '#cf9d95' }
 
 function StatCard({ icon, value, label, color, sub }) {
   return (
@@ -28,7 +29,7 @@ function BalanceRow({ b }) {
   return (
     <div className="vault-item">
       <span className="vault-emoji">
-        {icon ? <img src={icon} alt={b.symbol} className="vault-logo" loading="lazy" /> : (String(b.emoji || '🪙'))}
+        {icon ? <img src={icon} alt={b.symbol} className="vault-logo" loading="lazy" /> : (String(b.emoji || b.symbol?.slice(0,1) || ''))}
       </span>
       <span className="vault-symbol">{String(b.symbol ?? '')}</span>
       <span className="vault-amount">{Number(b.amount || 0).toFixed(b.precision || 6)}</span>
@@ -132,7 +133,7 @@ function ProgressPanel() {
   return (
     <section style={{ marginTop: 24 }}>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#00d4ff12', color: 'var(--cyan)' }}><i className="fas fa-chart-simple"></i></div>
+        <div className="section-icon" style={{ background: '#ffa56512', color: 'var(--cyan)' }}><i className="fas fa-chart-simple"></i></div>
         <div className="section-title">MY PROGRESSION</div>
         <div className="section-desc">LEVEL · STREAK · COMMANDS · GOALS</div>
       </div>
@@ -277,15 +278,15 @@ function Web3FastDepositPanel({ depositAddresses }) {
   return (
     <section style={{ marginTop: 24 }}>
       <div className="section-header">
-        <div className="section-icon" style={{ background: '#00d4ff15', color: 'var(--cyan)' }}>
+        <div className="section-icon" style={{ background: '#ffa56515', color: 'var(--cyan)' }}>
           <i className="fas fa-bolt"></i>
         </div>
-        <div className="section-title">WEB3 1-CLICK FAST DEPOSIT</div>
-        <div className="section-desc">INSTANT · NO COPY-PASTE · DIRECT WALLET SIGNING</div>
+        <div className="section-title">Web3 deposit</div>
+        <div className="section-desc">Sign with your connected wallet</div>
       </div>
 
       <div className="panel" style={{ border: '1px solid var(--line-accent)', background: 'linear-gradient(180deg, rgba(110, 231, 240, 0.04) 0%, rgba(18, 18, 21, 0.95) 100%)' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16, alignItems: 'center' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: 16, alignItems: 'center' }}>
           <div>
             <label style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--text-dim)', letterSpacing: 1, display: 'block', marginBottom: 6 }}>
               SELECT NETWORK & TOKEN
@@ -470,10 +471,13 @@ function PortfolioGraph({ balances }) {
 }
 
 function PendingOperations({ result }) {
+  if (result.data && !Array.isArray(result.data.operations)) {
+    return <div className="panel" role="status">Pending operations unavailable. <button className="orbit-secondary" onClick={result.refetch}>Retry</button></div>
+  }
+  if (!result.error && result.data?.operations.length === 0) return <section className="orbit-clear" aria-label="Pending operations">No pending operations.</section>
   return <section className="panel" aria-label="Pending operations">
     <div className="panel-title">PENDING OPERATIONS</div>
     <PanelState result={result} label="pending operations" />
-    {result.data?.operations.length === 0 && <p>No pending operations.</p>}
     {result.data?.operations.map(operation => <div className="server-setting-row" key={operation.reference}>
       <strong>{operation.kind.startsWith('withdraw') ? 'Withdrawal' : 'Deposit'} · {operation.amount} {operation.token}</strong>
       <p>{operation.network.toUpperCase()} · {operation.status} · {new Date(operation.created).toLocaleString()}</p>
@@ -518,17 +522,19 @@ function TransactionPanel() {
 }
 
 export default function Dashboard() {
-  const { authenticated } = useAuth()
+  const { authenticated, login, loading: authLoading } = useAuth()
   const summary = useApi(authenticated ? '/api/user/dashboard?part=summary' : null, { interval: 60000 })
   const pending = useApi(authenticated ? '/api/user/dashboard?part=pending' : null, { interval: 60000 })
   const D = summary.data
 
+  if (authLoading) return <p role="status">Loading account…</p>
   if (!authenticated) {
     return (
-      <div style={{ textAlign: 'center', padding: 60 }}>
-        <h2>Please Login</h2>
-        <p style={{ color: 'var(--text-dim)', marginTop: 8 }}>You need to be logged in to view your dashboard.</p>
-      </div>
+      <SatelliteHero>
+        <h1>Your workspace</h1>
+        <p>Sign in with Discord to view balances, track mining rewards and review your transactions.</p>
+        <button className="orbit-primary" onClick={login}>Sign in with Discord →</button>
+      </SatelliteHero>
     )
   }
 
@@ -543,7 +549,8 @@ export default function Dashboard() {
 
   return (
     <div className="flat-hover-page account-workspace">
-      <div className="panel account-overview">
+      <div className="account-overview">
+        <LunarEffects satellite />
         {avatarUrl && <img src={avatarUrl} alt="" style={{ width: 64, height: 64, borderRadius: 16, border: '1px solid var(--border-dim)' }} />}
         <div>
           <div style={{ fontFamily: 'var(--font-display)', fontSize: 20, fontWeight: 800, color: 'var(--text-primary)', letterSpacing: 1 }}>
@@ -561,7 +568,7 @@ export default function Dashboard() {
               {Number(wallet.xp || 0).toLocaleString()} XP
             </span>
             {wallet.nft_verified && (
-              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--emerald)', padding: '2px 8px', background: '#00ff8812', borderRadius: 4, border: '1px solid #00ff8830' }}>
+              <span style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--emerald)', padding: '2px 8px', background: '#8acaab12', borderRadius: 4, border: '1px solid #8acaab30' }}>
                 NFT VERIFIED
               </span>
             )}
@@ -579,7 +586,7 @@ export default function Dashboard() {
 
       <div id="wallet" className="grid-2 task-anchor" style={{ marginTop: 24 }}>
         <div className="panel">
-          <div className="panel-title"><i className="fas fa-wallet"></i> TOKEN BALANCES</div>
+          <div className="panel-title"><i className="fas fa-wallet"></i> Token balances</div>
           {summary.error && <PanelState result={summary} label="wallet balances" />}
           {balances.length === 0 ? (
             <div style={{ textAlign: 'center', padding: 24, color: 'var(--text-dim)' }}>
@@ -598,7 +605,7 @@ export default function Dashboard() {
         </div>
 
         <div className="panel">
-          <div className="panel-title"><i className="fas fa-chart-pie"></i> PORTFOLIO DISTRIBUTION</div>
+          <div className="panel-title"><i className="fas fa-chart-pie"></i> Portfolio distribution</div>
           {balances.filter(b => b.usd_value > 0).length === 0 ? (
             <div style={{ textAlign: 'center', padding: 40, color: 'var(--text-dim)' }}>
               <i className="fas fa-chart-pie" style={{ fontSize: 32, marginBottom: 12, display: 'block' }}></i>
@@ -615,7 +622,7 @@ export default function Dashboard() {
 
       <section style={{ marginTop: 24 }}>
         <div className="section-header">
-          <div className="section-icon" style={{ background: '#ffd70015', color: 'var(--gold)' }}><i className="fas fa-hammer"></i></div>
+          <div className="section-icon" style={{ background: '#e7bd8815', color: 'var(--gold)' }}><i className="fas fa-hammer"></i></div>
           <div className="section-title">MINING</div>
           <div className="section-desc">YOUR STATS</div>
         </div>
@@ -634,7 +641,7 @@ export default function Dashboard() {
       {wallet.deposit_addresses && Object.keys(wallet.deposit_addresses).length > 0 && (
         <section style={{ marginTop: 24 }}>
           <div className="section-header">
-            <div className="section-icon" style={{ background: '#00ff8812', color: 'var(--emerald)' }}><i className="fas fa-download"></i></div>
+            <div className="section-icon" style={{ background: '#8acaab12', color: 'var(--emerald)' }}><i className="fas fa-download"></i></div>
             <div className="section-title">DEPOSIT ADDRESSES</div>
             <div className="section-desc">YOUR PERSONAL</div>
           </div>

@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 from uuid import uuid4
 
 import discord
-from tools.nft_gallery import GalleryMedia, PAGE_SIZE
+from tools.nft_gallery import GALLERY_COLOR, GalleryMedia, PAGE_SIZE
 from tools.nft_actions import NFTActionError, confirm, transaction, interaction_context
 
 
@@ -188,7 +188,7 @@ class NFTInventoryView(discord.ui.View):
         self.page = max(0, min(self.page, self.pages - 1))
         visible = rows[self.page * PAGE_SIZE:(self.page + 1) * PAGE_SIZE]
         self.cards = [self.card(items) for _, items in visible]
-        embed = discord.Embed(color=0x8874EF)
+        embed = discord.Embed(color=GALLERY_COLOR)
         if not self.nfts:
             embed.title = 'My NFTs'
             embed.description = 'No NFTs yet. Use `/nft deposit` for your permanent memo or `/nft claim` to recheck an asset ID.'
@@ -207,6 +207,9 @@ class NFTInventoryView(discord.ui.View):
                 embed.add_field(name=str(nft.get('name') or 'NFT')[:256],
                                 value=f"{str(nft.get('collection') or '')[:120]}\n{details}")
             self.controls(visible)
+        favorites = [str(c["nft"]["asset_id"]) for c in self.cards if c["nft"].get("_pinned")]
+        if favorites:
+            embed.description = "Pinned · " + " · ".join(favorites)
         if self.sync_pending:
             embed.description = ((embed.description or '') + '\nWAX check pending. Showing the last saved inventory.').strip()
         return embed

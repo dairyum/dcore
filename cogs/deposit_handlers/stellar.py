@@ -81,16 +81,12 @@ class StellarDeposit(BaseDeposit):
         if amount <= 0:
             return
 
+        reference = await self.credit_transfer(
+            "stellar", uid, "XLM", amount, tx_hash, marker="processed_stellar_deposits",
+            owner={"_id": user_doc["_id"], "stellar_memo": memo_id})
         self.processed_hashes.add(tx_hash)
-        await loop.run_in_executor(
-            None,
-            lambda: self.wallets.update_one(
-                {"user_id": uid},
-                {"$addToSet": {"processed_stellar_deposits": tx_hash}},
-            ),
-        )
-
-        await self.credit_balance(uid, "XLM", amount)
+        if not reference:
+            return
 
         token_info = {"symbol": "XLM", "precision": 7}
         extra = (
@@ -98,7 +94,7 @@ class StellarDeposit(BaseDeposit):
             f"Memo ID: {memo_id}\n"
             f"[View on StellarExpert](https://stellar.expert/explorer/public/tx/{tx_hash})"
         )
-        await self.notify_user(uid, "XLM", amount, token_info, extra, tx_id=tx_hash)
+        await self.notify_user(uid, "XLM", amount, token_info, extra, tx_id=tx_hash, reference=reference)
         await self.log_deposit(uid, "XLM", amount, tx_hash, hot_address)
 
     async def generate_address(self, user_id: str) -> tuple:

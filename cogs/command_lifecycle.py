@@ -1,4 +1,5 @@
 """Internal startup registration and usage tracking; exposes no user commands."""
+import asyncio
 import logging
 import json
 from time import monotonic
@@ -25,7 +26,14 @@ class CommandLifecycle(commands.Cog):
     @tasks.loop(minutes=5)
     async def report_metrics(self):
         report = runtime_metrics.flush()
-        failed = [(name, row) for name, row in report["work"].items() if row["failures"]]
+        failed = []
+        for name, row in report["work"].items():
+            if not row["failures"]:
+                continue
+            if name.startswith("attempt."):
+                log.info("Provider attempts %s: %s/%s failed", name[8:], row["failures"], row["count"])
+            else:
+                failed.append((name, row))
         if failed:
             summary = ", ".join(f"{name} {row['failures']}/{row['count']}" for name, row in failed[:3])
             if len(failed) > 3:
@@ -57,6 +65,18 @@ class CommandLifecycle(commands.Cog):
 
     @commands.Cog.listener()
     async def on_command_completion(self, ctx):
+        if ctx.command and getattr(ctx, "guild", None) and not getattr(ctx, "audit_skipped", False) and ctx.command.qualified_name in {
+                "kick", "ban", "unban", "warn", "mute", "unmute", "purge", "antiraid lockdown", "antiraid unlock",
+                "scamguard enable", "scamguard add", "scamguard remove", "impersonation enable",
+                "impersonation channel", "impersonation threshold"}:
+            from tools.admin_insights import now
+            target = getattr(ctx, "audit_target", None) or getattr(ctx.kwargs.get("member"), "id", None)
+            if not target:
+                target = next((a.id for a in ctx.args if hasattr(a, "guild_permissions")), "—")
+            await asyncio.to_thread(self.bot.db["moderation_events"].insert_one, {
+                "guild_id": str(ctx.guild.id), "actor_id": str(ctx.author.id),
+                "target": str(target),
+                "command": ctx.command.qualified_name, "created": now().isoformat()})
         if ctx.command:
             await self.bot.track_command_usage(ctx.command.name, str(ctx.author.id))
 

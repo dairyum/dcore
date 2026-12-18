@@ -166,6 +166,9 @@ class HelpMenuTests(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(fetch_application_emojis=AsyncMock(return_value=[existing]),
                               create_application_emoji=AsyncMock(return_value='<:dcore:123>'))
         await prepare_emojis(bot)
+        self.assertEqual(bot._help_emojis['loading'], '<:dcore:123>')
+        bot.create_application_emoji.assert_any_await(
+            name='dcore_loading', image=(ASSETS / 'emojis' / 'dcore_loading.png').read_bytes())
         self.assertEqual(bot.create_application_emoji.await_count, len(FALLBACKS) - 1)
         await prepare_emojis(bot)
         bot.fetch_application_emojis.assert_awaited_once()

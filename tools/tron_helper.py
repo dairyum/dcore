@@ -149,7 +149,7 @@ async def get_or_create_tron_wallet(wallets_collection, user_id: str) -> tuple:
     return tron_addr, ""
 
 
-async def get_trx_balance(address: str) -> float:
+async def get_trx_balance(address: str, *, strict=False) -> float:
     """
     Consulta el balance de TRX de una direccion en Trongrid.
     """
@@ -167,6 +167,8 @@ async def get_trx_balance(address: str) -> float:
     except Exception as e:
         log.debug(f"Error querying TRX balance for {address}: {e}")
 
+    if strict:
+        raise RuntimeError("No reliable TRX balance response")
     return 0.0
 
 
@@ -188,10 +190,11 @@ async def get_trc20_balance(address: str, contract_address: str, decimals: int =
                         if contract_address in item:
                             raw_val = int(item[contract_address])
                             return float(raw_val) / (10 ** decimals)
+                    return 0.0
     except Exception as e:
         log.debug(f"Error querying TRC20 balance for {address}: {e}")
 
-    return 0.0
+    raise RuntimeError("No reliable TRC20 balance response")
 
 
 async def send_trx(from_address: str, to_address: str, private_key: str, amount_trx: float) -> tuple:

@@ -15,7 +15,7 @@ KINDS = {
     "prefix": ("server_prefixes", "prefix", "manage_guild"),
     "tickets": ("ticket_config", "category_id support_role_id log_channel_id sla_minutes enabled", "manage_guild"),
     "security": ("guardian_config", "enabled threshold window_seconds lockdown_seconds alert_channel_id quarantine_role_id", "administrator"),
-    "welcome": ("welcome_config", "enabled channel_id message image_url", "manage_guild"),
+    "welcome": ("welcome_config", "enabled channel_id message image_url message_es message_en", "manage_guild"),
     "store": ("nft_stores", "name channel banner collections", "manage_guild"),
     "rolemenu": ("role_menus", "menu_number title description style roles approval", "manage_roles"),
     "rain": ("rain_schedules", "token_symbol amount_per_event winners_count window_minutes interval_minutes notify_role_id reminder_enabled reminder_minutes_before active paused", "administrator"),
@@ -28,7 +28,7 @@ COMMAND_KINDS = {
 
 
 def kind_for(command):
-    if command.split(" ")[-1] in ("list", "show", "check", "status", "calendar", "simulate", "test", "wizard", "review", "applications"):
+    if command.split(" ")[-1] in ("list", "show", "check", "status", "calendar", "simulate", "test", "preview", "preferences", "wizard", "review", "applications"):
         return None
     return next((kind for prefix, kind in COMMAND_KINDS.items()
                  if command == prefix or command.startswith(prefix + " ")), None)

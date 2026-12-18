@@ -187,7 +187,7 @@ class Giveaway(commands.Cog):
     )
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
-        token="Token symbol to give away (e.g., DTEM, WAX, SHIT)",
+        token="Token symbol to give away (e.g., NOVO, WAX, SHIT)",
         amount="Total amount to distribute",
         winners="Number of winners (default 1)",
         duration="Duration in minutes (default 10, max 1440)",

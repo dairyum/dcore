@@ -8,7 +8,6 @@ import logging
 import math
 import os
 from pathlib import Path
-import random
 import re
 import shutil
 import subprocess
@@ -16,7 +15,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import aiohttp
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from tools.faucet_card_gen import ROOT, _font, _fit_font
 from tools.provider_access import provider_request
@@ -31,7 +30,11 @@ GATEWAY_DELAY = 1.25
 BACKUP_DELAY = 0.85
 ART_TIMEOUT = 10.0
 MEDIA_LIMIT = 12 * 1024 * 1024
-CARD_ICON = ROOT / "assets/help/emojis/dcore_nft.png"
+CARD_ICON = ROOT / "dashboard/public/orbit/mark.png"
+GALLERY_ART = ROOT / "assets/nft-market/lunar-gallery.png"
+MARKET_ART = ROOT / "assets/nft-market/orbital-market.png"
+GALLERY_COLOR = 0xFF994C
+ORANGE = f"#{GALLERY_COLOR:06x}"
 CID = re.compile(r"(?:Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{40,100})(?:/[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,120}){0,5}")
 
 
@@ -268,7 +271,7 @@ class GalleryMedia:
             log.info("NFT artwork still loading after %.1fs, using placeholder", ART_TIMEOUT)
         return None
 
-    async def render(self, cards, page, pages):
+    async def render(self, cards, page, pages, *, market=False):
         fields = await self._metadata([c['nft'] for c in cards])
         async def populate(card):
             metadata = fields[str(card['nft']['asset_id'])]
@@ -279,7 +282,7 @@ class GalleryMedia:
                 log.info("NFT thumbnail fallback (%s)", type(exc).__name__)
         await asyncio.gather(*(populate(card) for card in cards))
         async with self.render_slots:
-            return await asyncio.to_thread(draw_gallery, cards, page, pages)
+            return await asyncio.to_thread(draw_gallery, cards, page, pages, market=market)
 
 
 @lru_cache(maxsize=1)
@@ -288,39 +291,51 @@ def emblem():
         return source.convert("RGBA")
 
 
-@lru_cache(maxsize=4)
-def background(height):
-    # Indigo and cyan light behind the collection. Generate at low resolution,
-    # then add crisp stars, orbital lines and facets at the output resolution.
-    small = Image.new('RGB', (135, height // 8))
-    pixels = []
-    for y in range(small.height):
-        for x in range(small.width):
-            u, v = x / 135, y / small.height
-            glow = math.exp(-((u - .14)**2 * 10 + (v - .4)**2 * 3))
-            aqua = math.exp(-((u - 1)**2 * 9 + (v - .9)**2 * 4))
-            pixels.append((int(7 + 47 * glow), int(11 + 17 * glow + 38 * aqua), int(30 + 79 * glow + 51 * aqua)))
-    small.putdata(pixels)
-    canvas = small.resize((WIDTH, height), Image.Resampling.BICUBIC)
-    d = ImageDraw.Draw(canvas, 'RGBA')
-    rand = random.Random(37)
-    for _ in range(height // 2):
-        x, y = rand.randrange(WIDTH), rand.randrange(height)
-        r = rand.choice([1, 1, 1, 2])
-        d.ellipse((x-r, y-r, x+r, y+r), fill=(185, 207, 255, rand.randrange(25, 148)))
-    for radius in (295, 311, 425, 503):
-        cx, cy = 215, height // 2
-        d.ellipse((cx-radius, cy-radius, cx+radius, cy+radius), outline=(175, 156, 255, 38), width=2)
-    for x, y, r in [(44, 144, 9), (WIDTH-57, 65, 13), (WIDTH-103, 113, 6), (53, height-61, 8)]:
-        d.polygon([(x,y-r),(x+2,y-2),(x+r,y),(x+2,y+2),(x,y+r),(x-2,y+2),(x-r,y),(x-2,y-2)],fill=(162,225,255,208))
-    return canvas
+def brand_mark(canvas, x, y, size):
+    # Match the dashboard's mix-blend-mode: screen on the dark logo tile.
+    icon = emblem().resize((size, size), Image.Resampling.LANCZOS).convert("RGB")
+    area = canvas.crop((x, y, x + size, y + size))
+    canvas.paste(ImageChops.screen(area, icon), (x, y))
 
 
-def label(d, x, y, text, size, width, color='#f6f6ff', *, display=False, anchor='lm'):
+@lru_cache(maxsize=6)
+def background(height, market=False):
+    with Image.open(MARKET_ART if market else GALLERY_ART) as source:
+        if market and height > 700:
+            # Align the freighter with the header and the dock with the last row.
+            scene = ImageOps.fit(source.convert("RGB"), (WIDTH, 608), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGB", (WIDTH, height), "#030303")
+            canvas.paste(scene.crop((0, 0, WIDTH, 304)), (0, 0))
+            canvas.paste(scene.crop((0, 304, WIDTH, 608)), (0, height - 304))
+            return canvas
+        return ImageOps.fit(source.convert("RGB"), (WIDTH, height), Image.Resampling.LANCZOS,
+                            centering=(1, .5))
+
+
+def gallery_title(d, name):
+    """Keep the real name visible on two lines before resorting to an ellipsis."""
+    text = " ".join(str(name).split())[:120] or "Untitled"
+    width = 512
+    for size in range(56, 37, -2):
+        font = _font(size)
+        if d.textlength(text, font=font) <= width:
+            label(d, 492, 193, text, size, width)
+            return
+        choices = [i for i, char in enumerate(text) if char == " "
+                   and max(d.textlength(text[:i], font=font), d.textlength(text[i+1:], font=font)) <= width]
+        if choices:
+            split = min(choices, key=lambda i: abs(i - len(text)/2))
+            for line, y in zip((text[:split], text[split+1:]), (193-size*.55, 193+size*.55)):
+                label(d, 492, int(y), line, size, width)
+            return
+    label(d, 492, 193, text, 50, width)
+
+
+def label(d, x, y, text, size, width, color='#f6f6f5', *, anchor='lm'):
     text = ' '.join(str(text).split())[:90]
-    font = _fit_font(d, text, size, width, display)
+    font = _fit_font(d, text, size, width)
     if font.size < size * .74:
-        font = _font(int(size * .74), display)
+        font = _font(int(size * .74))
         while text and d.textlength(text + '…', font=font) > width:
             text = text[:-1]
         text += '…'
@@ -337,7 +352,7 @@ def artwork(canvas, card, x, y, w, h):
 
 
 def state_color(state):
-    return {'Selected':'#64edfc', 'Keep':'#ffd38f', 'Available':'#63f4c4', 'Listed':'#c4a1ff'}.get(state, '#ffc883')
+    return {'Selected': ORANGE, 'Keep': '#f4c68a', 'Available': '#84dbaf', 'Listed': ORANGE}.get(state, '#c3c5c9')
 
 
 def listing_price(nft):
@@ -354,51 +369,58 @@ def price_label(d, x, y, text, size, width):
     if font.size < 23 or d.textlength(text, font=font) > width:
         text = 'View price'
         font = _font(28)
-    d.text((x, y), text, font=font, anchor='lm', fill='#63f4c4')
+    d.text((x, y), text, font=font, anchor='lm', fill=ORANGE)
 
 
-def draw_gallery(cards, page, pages):
+def draw_gallery(cards, page, pages, *, market=False):
     count = len(cards)
     store = 'price' in cards[0]
     cols = 2 if count in (2,4) else 3
     height = 608 if count == 1 else 151 + 510 * math.ceil(count / cols)
-    image = background(height).copy()
+    image = background(height, market).copy()
+    heading = 'NFT Market' if market else ('NFT Store' if store else 'My NFTs')
     d = ImageDraw.Draw(image)
     if count == 1:
         card = cards[0]
         nft = card['nft']
-        d.rounded_rectangle((63, 43, 452, 565), 26, fill='#11172f', outline='#a38cff', width=4)
-        d.rounded_rectangle((73, 53, 442, 555), 18, fill='#060a19', outline='#564481', width=2)
-        artwork(image, card, 82, 60, 352, 488)
-        icon = emblem().resize((56,58), Image.Resampling.LANCZOS)
-        image.paste(icon, (507, 83), icon)
-        label(d, 582, 111, 'DCORE   /   NFT STORE' if store else 'DCORE   /   MY NFTS', 28, 396, '#bbbcf8')
-        name = nft.get('name') or 'Untitled'
-        label(d, 505, 211, name, 85, 510, display=True)
-        label(d, 509, 282, nft.get('collection') or 'Unknown collection', 39, 507, '#84dcfe')
-        d.line((510, 333, 1008, 333), fill='#38466a', width=2)
+        d.rounded_rectangle((40, 38, 442, 570), 26, fill='#18191b', outline='#48494b', width=2)
+        d.rounded_rectangle((51, 49, 431, 559), 18, fill='#0e0f10')
+        artwork(image, card, 56, 54, 370, 500)
+        brand_mark(image, 483, 49, 65)
+        if market:
+            label(d, 555, 81, heading, 32, 215)
+        else:
+            label(d, 555, 81, 'DCORE', 32, 135)
+            label(d, 688, 81, '/   ' + heading, 29, 212, '#babbbd')
+        gallery_title(d, nft.get('name') or 'Untitled')
+        label(d, 493, 283, nft.get('collection') or 'Unknown collection', 34, 530, ORANGE)
+        d.line((493, 327, 1021, 327), fill='#37383a', width=2)
         template = nft.get('template_id')
-        details = [('MINT', f"#{nft.get('mint') or '—'}"), ('TEMPLATE', template if template not in (None,'0','-1') else '—')]
+        details = [('Mint', f"#{nft.get('mint') or '—'}"),
+                   ('Template', template if template not in (None, '0', '-1', 0, -1) else '—')]
         if not store and card['copies'] > 1:
-            details[0] = ('AVAILABLE', f"{card['available']} / {card['copies']}")
-        for x, (key, value) in zip([510, 748], details):
-            label(d, x, 381, key, 25, 210, '#a9b5d4')
-            label(d, x, 430, value, 43, 235)
+            details[0] = ('Available', f"{card['available']} / {card['copies']}")
+        for x, (key, value) in zip((493, 756), details):
+            label(d, x, 368, key, 27, 225, '#b5b6b8')
+            label(d, x, 417, value, 42, 255)
         if store:
-            price_label(d, 510, 515, card['price'], 49, 500)
+            if market:
+                d.rounded_rectangle((492, 456, 1021, 530), 16, fill='#18191b', outline='#3b3c3e', width=2)
+            price_label(d, 513 if market else 494, 493, card['price'], 45, 487 if market else 520)
         else:
             accent = state_color(card['state'])
-            d.ellipse((510, 510, 526, 526), fill=accent)
-            label(d, 543, 517, card['state'], 31, 240, accent)
+            right = 1021 if card['copies'] > 1 or card.get('rarity') else 570 + int(d.textlength(card['state'], font=_font(29)))
+            d.rounded_rectangle((492, 467, right, 533), 16, fill='#18191b', outline='#3b3c3e', width=2)
+            d.ellipse((514, 493, 528, 507), fill=accent)
+            label(d, 544, 499, card['state'], 29, 221, accent)
             if card['copies'] > 1:
-                label(d, 1007, 517, f"{card['copies']} copies", 31, 211, '#dcdbff', anchor='rm')
+                label(d, 999, 499, f"{card['copies']} copies", 28, 220, '#dededf', anchor='rm')
             elif card.get('rarity'):
-                label(d, 1007, 517, card['rarity'].upper(), 30, 213, '#d5b1ff', anchor='rm')
+                label(d, 999, 499, card['rarity'].title(), 28, 220, '#dededf', anchor='rm')
     else:
-        icon = emblem().resize((72,74), Image.Resampling.LANCZOS)
-        image.paste(icon,(43,28),icon)
-        label(d, 138, 61, 'NFT Store' if store else 'My NFTs', 56, 500, display=True)
-        label(d, 965, 65, f'{page + 1}   /   {pages}', 34, 290, '#cfdbfd', anchor='rm')
+        brand_mark(image, 34, 25, 76)
+        label(d, 121, 62, heading, 49, 500)
+        label(d, 548 if market else 709, 63, f'{page + 1}  /  {pages}', 32, 140, ORANGE, anchor='rm')
         for i, card in enumerate(cards):
             nft = card['nft']
             line, column = divmod(i,cols)
@@ -408,21 +430,21 @@ def draw_gallery(cards, page, pages):
             y = 135 + line*510
             state = card.get('state')
             accent = state_color(state)
-            border = accent if state in ('Selected','Keep') else '#655d98'
-            d.rounded_rectangle((x,y,x+w,y+484),22,fill='#101a34',outline=border,width=4 if state=='Selected' else 2)
-            d.rounded_rectangle((x+11,y+11,x+w-11,y+347),14,fill='#080d21')
+            border = accent if state in ('Selected','Keep') else '#414245'
+            d.rounded_rectangle((x,y,x+w,y+484),22,fill='#1b1c1e',outline=border,width=4 if state=='Selected' else 2)
+            d.rounded_rectangle((x+11,y+11,x+w-11,y+347),14,fill='#101112')
             artwork(image, card, x+15, y+14, w-30,330)
-            label(d,x+18,y+378,nft.get('name') or 'Untitled',36,w-36,display=True)
+            label(d,x+18,y+378,nft.get('name') or 'Untitled',36,w-36)
             if store:
                 mint = str(nft.get('mint') or '—')
-                label(d,x+18,y+416,nft.get('collection') or 'Unknown collection',26,w-129,'#b4c4ea')
-                label(d,x+w-17,y+416,f'#{mint}',25,88,'#d5b1ff',anchor='rm')
+                label(d,x+18,y+416,nft.get('collection') or 'Unknown collection',26,w-129,'#bcbec2')
+                label(d,x+w-17,y+416,f'#{mint}',25,88,'#ffac6d',anchor='rm')
                 price_label(d,x+18,y+456,card['price'],32,w-36)
                 continue
-            label(d,x+18,y+416,nft.get('collection') or 'Unknown collection',27,w-36,'#b4c4ea')
+            label(d,x+18,y+416,nft.get('collection') or 'Unknown collection',27,w-36,'#bcbec2')
             badge = f"×{card['copies']}" if card['copies'] > 1 else f"#{nft.get('mint') or str(nft['asset_id'])[-5:]}"
             label(d,x+18,y+456,state,26,w-135,accent)
-            label(d,x+w-17,y+456,badge,28,109,'#ecf4ff',anchor='rm')
+            label(d,x+w-17,y+456,badge,28,109,'#efefee',anchor='rm')
     buffer = BytesIO()
     image.save(buffer, format='JPEG', quality=93, subsampling=0)
     buffer.seek(0)

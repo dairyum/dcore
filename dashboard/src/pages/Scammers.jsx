@@ -51,7 +51,7 @@ export default function Scammers() {
   return (
     <>
       <div className="page-hero">
-        <h1 className="page-title">SCAM ALERTS</h1>
+        <h1 className="page-title">Scam alerts</h1>
         <p className="page-subtitle">
           Community-reported scammers, reviewed by an admin before appearing here. Spotted one?
           Report them in Discord with <code>/report_scam</code>.

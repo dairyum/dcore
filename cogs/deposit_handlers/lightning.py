@@ -71,7 +71,7 @@ class LightningDeposit(BaseDeposit):
             amount_btc = inv.get("amount_btc", 0.0)
             amount_sats = inv.get("amount_sats", 0)
 
-            if not checking_id or payment_hash in self.processed_hashes:
+            if not checking_id or not payment_hash or payment_hash in self.processed_hashes:
                 continue
 
             try:
@@ -80,7 +80,12 @@ class LightningDeposit(BaseDeposit):
                     log.info(f"LIGHTNING DEPOSIT CONFIRMED: +{amount_btc:.8f} BTC ({amount_sats} Sats) -> User {user_id}")
 
                     # Acreditar balance en BTC
-                    await self.credit_balance(user_id, "BTC", amount_btc)
+                    reference = await self.credit_transfer(
+                        "lightning", user_id, "BTC", amount_btc, payment_hash,
+                        invoice=inv["_id"], preimage=status.get("preimage", ""))
+                    if not reference:
+                        continue
+                    self.processed_hashes.add(payment_hash)
 
                     # Notificar al usuario
                     token_info = {"symbol": "BTC", "precision": 8}
@@ -89,22 +94,9 @@ class LightningDeposit(BaseDeposit):
                         f"Amount: **{amount_sats:,} Sats** (`{amount_btc:.8f} BTC`)\n"
                         f"Payment Hash: `{payment_hash}`"
                     )
-                    await self.notify_user(user_id, "BTC", amount_btc, token_info, extra, tx_id=payment_hash)
+                    await self.notify_user(user_id, "BTC", amount_btc, token_info, extra, tx_id=payment_hash, reference=reference)
                     await self.log_deposit(user_id, "BTC", amount_btc, payment_hash, "Lightning Network")
 
-                    # Marcar invoice como pagado
-                    self.processed_hashes.add(payment_hash)
-                    await loop.run_in_executor(
-                        None,
-                        lambda: col.update_one(
-                            {"payment_hash": payment_hash},
-                            {"$set": {
-                                "status": "paid",
-                                "paid_at": datetime.now(timezone.utc).isoformat(),
-                                "preimage": status.get("preimage", "")
-                            }}
-                        )
-                    )
             except Exception as e:
                 log.warning(f"Error checking Lightning invoice {checking_id[:12]}: {e}")
 

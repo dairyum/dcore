@@ -157,7 +157,7 @@ class RolesCog(commands.Cog):
     @app_commands.describe(
         role="The role to sell",
         price="Price in tokens",
-        token="Token symbol (e.g. DTEM, WAX)",
+        token="Token symbol (e.g. NOVO, WAX)",
         duration_hours="Duration in hours (0 = permanent)",
         max_supply="Max purchases (0 = unlimited)",
         tier="Tier for discount system (bronze/silver/gold/platinum/diamond)",
@@ -465,7 +465,7 @@ class RolesCog(commands.Cog):
 
     @commands.hybrid_command(name="buycolor", description="Purchase a custom-colored role")
     @app_commands.describe(hex_color="Hex color code (e.g. #FF5733)", price="Price in tokens", token="Token symbol")
-    async def buycolor(self, ctx, hex_color: str, price: float = 5.0, token: str = "DTEM"):
+    async def buycolor(self, ctx, hex_color: str, price: float = 5.0, token: str = "NOVO"):
         color = self._hex_to_color(hex_color)
         if not color:
             await ctx.send("Invalid hex color. Use format like `#FF5733`.", ephemeral=True)
@@ -595,7 +595,7 @@ class RolesCog(commands.Cog):
                 "**2.** Use `/rolesetup` to add it to the shop:\n"
                 "   `role`: The role to sell\n"
                 "   `price`: Cost in tokens\n"
-                "   `token`: Token symbol (DTEM, WAX, etc.)\n"
+                "   `token`: Token symbol (NOVO, WAX, etc.)\n"
                 "   `duration_hours`: 0 for permanent, or hours until expiry\n"
                 "   `max_supply`: 0 for unlimited, or max purchases\n"
                 "   `tier`: bronze/silver/gold/platinum/diamond (for discounts)\n"

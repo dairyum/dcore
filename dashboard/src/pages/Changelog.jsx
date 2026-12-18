@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 // below, which only works on an actual hex string, not on a var() call.
 const TAG_COLORS = {
   Feature: '#7fe0b4',   // --emerald
-  Update: '#6ee7f0',    // --accent / --cyan
+  Update: '#ffa565',    // --accent / --cyan
   Bugfix: '#f0787f',    // --red
   Security: '#e6c17a',  // --gold
   Removed: '#d98fd6',   // --magenta
@@ -41,7 +41,7 @@ export default function Changelog() {
   return (
     <>
       <div className="page-hero">
-        <h1 className="page-title">CHANGELOG</h1>
+        <h1 className="page-title">Changelog</h1>
         <p className="page-subtitle">Everything shipped to DTEMPEST, straight from the same log the bot's own `/changelog` command reads.</p>
       </div>
 

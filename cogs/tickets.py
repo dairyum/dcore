@@ -15,6 +15,7 @@ import logging
 import re
 from datetime import datetime, timezone
 from tools.embeds import EMBED_COLOR, SUCCESS_COLOR, ERROR_COLOR, WARNING_COLOR, FOOTER_TEXT
+from tools import ticket_support as support
 from tools.ticket_forms import TicketCategoryView
 
 log = logging.getLogger("tickets")
@@ -142,8 +143,8 @@ class Tickets(commands.Cog):
             await respond("❌ This server hasn't set up a ticket system yet. Ask an admin to run `/ticket setup`.")
             return
 
-        category = guild.get_channel(cfg["category_id"])
-        if not isinstance(category, discord.CategoryChannel):
+        parent = guild.get_channel(cfg["category_id"])
+        if not isinstance(parent, discord.CategoryChannel):
             await respond("❌ The configured ticket category no longer exists — ask an admin to run `/ticket setup` again.")
             return
         support_role = guild.get_role(cfg["support_role_id"])
@@ -180,7 +181,7 @@ class Tickets(commands.Cog):
         try:
             channel = await guild.create_text_channel(
                 name=chan_name,
-                category=category,
+                category=parent,
                 overwrites=overwrites,
                 topic=f"Ticket #{ticket_num} • Opened by {user} ({user.id})",
                 reason=f"Ticket opened by {user}"
@@ -341,7 +342,9 @@ class Tickets(commands.Cog):
             description=(
                 "`/ticket create [reason]` — open a new ticket\n"
                 "`/ticket receipts` — review your recent wallet receipts\n"
-                "`/ticket operation <reference>` — open a ticket from a receipt needing review\n"
+                "`/ticket operation <reference>` — link a wallet or NFT receipt to support\n"
+                "/ticket summary — private handoff and linked operation (staff)\n"
+                "/ticket reply — preview or send a response by incident (staff)\n"
                 "`/ticket close [reason]` — close the current ticket\n"
                 "`/ticket add @user` — add someone to your ticket\n"
                 "`/ticket remove @user` — remove someone from your ticket\n"
@@ -461,15 +464,67 @@ class Tickets(commands.Cog):
             await respond('This ticket is closed, missing or already assigned. Staff can use /ticket assign to reassign it.')
             return
         await source.channel.send(f'Ticket assigned to {member.mention}.', allowed_mentions=discord.AllowedMentions.none())
-        await respond(f'Assigned to {member.display_name}.')
+        note = ""
+        if interaction or getattr(source, "interaction", None):
+            ticket = await asyncio.to_thread(self.tickets_col.find_one, {
+                "guild_id": str(guild.id), "channel_id": str(source.channel.id), "status": "open"})
+            if ticket:
+                note = "\n" + await support.summary(source.channel, ticket)
+        await respond(f'Assigned to {member.display_name}.' + note)
 
-    @ticket_group.command(name="receipts", description="View your recent deposit and withdrawal receipts")
+    async def _staff_ticket(self, ctx):
+        if not ctx.interaction or not ctx.guild:
+            await ctx.send("Use the slash command inside an open ticket.", ephemeral=True)
+            return
+        await ctx.defer(ephemeral=True)
+        cfg = await self._get_config(ctx.guild.id)
+        if cfg and self._is_staff(ctx.author, cfg.get("support_role_id")):
+            row = await asyncio.to_thread(self.tickets_col.find_one, {
+                "guild_id": str(ctx.guild.id), "channel_id": str(ctx.channel.id), "status": "open"})
+            if row:
+                return row
+        await ctx.send("Only support staff in an open ticket can use this.", ephemeral=True)
+
+    @ticket_group.command(name="summary", description="Private handoff summary with the current linked operation")
+    async def ticket_summary(self, ctx):
+        ticket = await self._staff_ticket(ctx)
+        if not ticket:
+            return
+        text = await support.summary(ctx.channel, ticket)
+        ref = (ticket.get("intake") or {}).get("operation")
+        if ref:
+            row = await asyncio.to_thread(support.lookup, self.bot.db, ticket["user_id"], ref)
+            text += "\n" + (support.describe(row) if row else "Linked receipt unavailable")
+        await ctx.send(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+
+    @ticket_group.command(name="reply", description="Preview quick replies by incident or post one with publish enabled")
+    async def ticket_reply(self, ctx, category: str = None, template: str = None, publish: bool = False):
+        ticket = await self._staff_ticket(ctx)
+        if not ticket:
+            return
+        group = category or ticket.get("category") or "general"
+        options = support.REPLIES.get(group, {})
+        if template not in options:
+            listing = "\n".join(f"**{k}** · {v}" for k, v in options.items())
+            return await ctx.send("Categories · " + ", ".join(support.REPLIES) + "\n" + listing, ephemeral=True)
+        if publish:
+            await ctx.channel.send(options[template], allowed_mentions=discord.AllowedMentions.none())
+            await asyncio.to_thread(self.tickets_col.update_one, {"_id": ticket["_id"], "status": "open"},
+                                    {"$set": {"awaiting_staff_response": False, "sla_alerted": False}})
+        await ctx.send("Reply sent." if publish else options[template], ephemeral=True)
+
+
+    @ticket_group.command(name="receipts", description="View deposit, withdrawal, pending and NFT purchase references")
     async def ticket_receipts(self, ctx):
+        if not ctx.interaction:
+            return await ctx.send("Use /ticket receipts for private delivery.")
         from tools.operation_receipts import ReceiptButton, operation_details
         await ctx.defer(ephemeral=True)
         rows = await asyncio.to_thread(lambda: list(self.bot.db["wallet_operation_receipts"].find(
             {"user_id": str(ctx.author.id)}).sort("created", -1).limit(5)))
-        if not rows:
+        sales = await asyncio.to_thread(lambda: list(self.bot.db["transactions"].find(
+            {"type": "nft_sale", "from": str(ctx.author.id)}).sort("timestamp", -1).limit(5)))
+        if not rows and not sales:
             await ctx.send("No wallet receipts have been recorded for your account yet.", ephemeral=True)
             return
         embed = discord.Embed(title="Recent wallet receipts", color=EMBED_COLOR)
@@ -479,18 +534,32 @@ class Tickets(commands.Cog):
             button = ReceiptButton(row["_id"])
             button.item.label = f"View receipt {index}"
             view.add_item(button)
-        await ctx.send(embed=embed, view=view, ephemeral=True)
+        for sale in sales:
+            embed.add_field(name=f"NFT purchase · {sale['amount']} {sale['token']} · {sale['status']}",
+                            value="nft-" + sale["tx_hash"], inline=False)
+        embed.set_footer(text="Use /ticket operation with a receipt reference to share its details with support.")
+        await ctx.send(embed=embed, view=view if rows else None, ephemeral=True)
 
-    @ticket_group.command(name="operation", description="Open a support ticket from a wallet receipt")
+    @ticket_group.command(name="operation", description="Share your receipt details with support in a new or open ticket")
     @commands.guild_only()
     async def ticket_operation(self, ctx, reference: str):
-        from tools.operation_receipts import find_operation, operation_details, review_required
+        if not ctx.interaction:
+            return await ctx.send("Use /ticket operation for private delivery.")
         await ctx.defer(ephemeral=True)
-        row = await find_operation(self.bot, reference.strip(), ctx.author.id)
-        if not row or not review_required(row):
-            await ctx.send("No receipt needing review was found for your account.", ephemeral=True)
-            return
-        await self.create_ticket(ctx, operation_details(row))
+        ref = reference.strip()
+        row = await asyncio.to_thread(support.lookup, self.bot.db, ctx.author.id, ref)
+        if not row:
+            return await ctx.send("No matching operation for your account.", ephemeral=True)
+        key = {"guild_id": str(ctx.guild.id), "user_id": str(ctx.author.id), "status": "open"}
+        existing = await asyncio.to_thread(self.tickets_col.find_one, key)
+        if existing and ctx.guild.get_channel(int(existing["channel_id"])):
+            if (existing.get("intake") or {}).get("operation") not in (None, ref):
+                return await ctx.send("This ticket already has a different operation.", ephemeral=True)
+            result = await asyncio.to_thread(self.tickets_col.update_one, {**key, "_id": existing["_id"],
+                "$or": [{"intake.operation": None}, {"intake.operation": ref}]}, {"$set": {"intake.operation": ref}})
+            return await ctx.send("Linked to your open ticket." if result.matched_count else "Ticket changed.", ephemeral=True)
+        category = "withdraw" if row["kind"].startswith("withdraw") else row["kind"]
+        await self.create_ticket(ctx, support.describe(row), category=category, details={"operation": ref})
 
     @ticket_group.command(name="close", description="Close the current ticket")
     @app_commands.describe(reason="Optional close reason")
