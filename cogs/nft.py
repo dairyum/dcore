@@ -3,7 +3,7 @@ from tools import nft_exchange as exchange
 from tools import nft_marketplace as market
 from tools.admin_access import bot_admin
 from discord.ext import commands, tasks
-from discord.ui import Button, View
+from discord.ui import Button, Select, View
 import aiohttp
 import asyncio
 from contextlib import asynccontextmanager
@@ -295,6 +295,7 @@ class NFTMarketPaginationView(View):
         self.current_page = 0
         self.total_pages = max(1, (count + per_page - 1) // per_page)
         self.page_starts = {0: None}
+        self.cart_picker = None
         if store:
             return  # Store controls depend on the currently visible listings.
 
@@ -370,6 +371,25 @@ class NFTMarketPaginationView(View):
 
     def _market_embed(self, page_listings):
         self._update_buttons()
+        if self.cart_picker:
+            self.remove_item(self.cart_picker)
+            self.cart_picker = None
+        eligible = [row for row in page_listings if row.get("listing_id") and row.get("asset_id")]
+        if eligible:
+            picker = Select(placeholder="Add NFTs to cart", min_values=1, max_values=min(5, len(eligible)), row=1,
+                            options=[discord.SelectOption(label=str(row.get("name") or "NFT")[:100],
+                                value=str(row["asset_id"]), description=listing_price(row)[:100]) for row in eligible])
+
+            async def add_selection(interaction):
+                cog = interaction.client.get_cog("NFTCart")
+                if cog is None:
+                    return await interaction.response.send_message("Cart unavailable. Try .cart later.", ephemeral=True)
+                await interaction.response.defer(ephemeral=True, thinking=True)
+                await cog.add_from_market(interaction, tuple(picker.values))
+
+            picker.callback = add_selection
+            self.cart_picker = picker
+            self.add_item(picker)
         embed = discord.Embed(
             title=f"NFT Market · {self.count} listed",
             description=("Buy with `/nft buy <asset_id>` · Sell with `/nft sell`" if page_listings
@@ -2620,15 +2640,21 @@ class NFTWallet(commands.Cog):
 
     @nft_passport.command(name="show", description="View your passport or the sections another member shares")
     async def nft_passport_show(self, ctx, member: discord.User = None):
-        from tools.novopangea import COLLECTION
         await ctx.defer(ephemeral=True)
         member = member or ctx.author
-        user_id, own = str(member.id), member.id == ctx.author.id
-        profile = await asyncio.to_thread(self.bot.db["novo_passports"].find_one, {"_id": user_id}) or {}
-        if not own and not profile.get("public"):
+        card = await self.passport_card(member.id, member.display_name, own=member.id == ctx.author.id)
+        if card is None:
             await ctx.send("That member's passport is private.", ephemeral=True)
             return
-        card = discord.Embed(title=f"{member.display_name[:90]}'s NovoPangea passport", color=EMBED_COLOR)
+        await ctx.send(embed=card, ephemeral=True)
+
+    async def passport_card(self, member_id, display_name, *, own=False):
+        from tools.novopangea import COLLECTION
+        user_id = str(member_id)
+        profile = await asyncio.to_thread(self.bot.db["novo_passports"].find_one, {"_id": user_id}) or {}
+        if not own and not profile.get("public"):
+            return None
+        card = discord.Embed(title=f"{display_name[:90]}'s NovoPangea passport", color=EMBED_COLOR)
         if own or profile.get("show_account"):
             card.add_field(name="Verified WAX account", value=profile.get("wax_account") or "Not linked", inline=False)
         needs_collection = own or profile.get("show_collection") or profile.get("show_achievements")
@@ -2663,7 +2689,7 @@ class NFTWallet(commands.Cog):
             card.description = "This member has a public passport with no sections shared."
         if own:
             card.set_footer(text="Choose what others see with /nft passport privacy")
-        await ctx.send(embed=card, ephemeral=True)
+        return card
 
     @nft_group.group(name="album", description="Collect template sets from novopangeaio")
     async def nft_album(self, ctx):

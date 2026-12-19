@@ -68,7 +68,7 @@ def receipt_id(quote):
     return hashlib.sha256(f"web-nft:{quote['listing_id']}:{quote['buyer']}".encode()).hexdigest()
 
 
-def settle(db, quote, session):
+def settle(db, quote, session, *, source="dashboard"):
     uid = quote["buyer"]
     receipt = receipt_id(quote)
     if db["transactions"].find_one({"_id": receipt, "from": uid, "status": "confirmed"}, session=session):
@@ -76,9 +76,19 @@ def settle(db, quote, session):
     row, balance = review(db, uid, quote["listing_id"], session)
     if terms(row, uid) != quote:
         raise MarketError("Listing changed. Review the new terms before paying.")
-    token, price, seller = row["list_token"], row["list_price"], row["user_id"]
+    token, price = row["list_token"], row["list_price"]
     if balance < price:
         raise MarketError("Insufficient DCORE balance.")
+    debit = db["wallets"].update_one({"user_id": uid, token: {"$gte": price}},
+                                     {"$inc": {token: -price}}, session=session)
+    if not debit.modified_count:
+        raise MarketError("Could not debit the exact price.")
+    return deliver_sale(db, row, uid, receipt, session, source=source)
+
+
+def deliver_sale(db, row, uid, receipt, session, *, source):
+    """Transfer a reviewed listing and credit its seller after the caller debits the buyer in the same transaction."""
+    token, price, seller = row["list_token"], row["list_price"], row["user_id"]
     now = datetime.now(timezone.utc)
     stamp = now.isoformat()
     selector = {k: row[k] for k in ("_id", "status", "listing_id", "user_id", "list_token", "list_price", "asset_id")}
@@ -90,10 +100,6 @@ def settle(db, quote, session):
     }, session=session)
     if not changed.modified_count:
         raise MarketError("Listing already sold or withdrawn.")
-    debit = db["wallets"].update_one({"user_id": uid, token: {"$gte": price}},
-                                     {"$inc": {token: -price}}, session=session)
-    if not debit.modified_count:
-        raise MarketError("Could not debit the exact price.")
     credit = db["wallets"].update_one({"user_id": seller}, {"$inc": {token: price}}, upsert=True, session=session)
     if not credit.modified_count and credit.upserted_id is None:
         raise MarketError("Could not credit the seller.")
@@ -102,7 +108,7 @@ def settle(db, quote, session):
         "_id": receipt, "tx_hash": receipt, "type": "nft_sale", "status": "confirmed",
         "user_id": uid, "from": uid, "to": seller, "token": token, "amount": price,
         "timestamp": stamp, "timestamp_epoch": int(now.timestamp()), "asset_ids": [row["asset_id"]],
-        "listing_id": row["listing_id"], "source": "dashboard",
+        "listing_id": row["listing_id"], "source": source,
     }, session=session)
     return receipt
 

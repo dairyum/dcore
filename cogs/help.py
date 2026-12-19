@@ -184,6 +184,8 @@ COMMAND_SECTIONS = {
         "commands": {
             "nft deposit": {"desc": "Get your permanent WAX NFT memo. Reuse it for each transfer to the vault.", "example": "nft deposit"},
             "nft profile": {"desc": "Opt into a public collector showcase or view a member", "example": "nft profile public:True"},
+            "preview [outside]": {"desc": "Privately see what others see on your NFT profile, creator page and passport (text command)", "example": "preview outside"},
+            "cart add <asset_ids>": {"desc": "Add up to five NFT listings priced in the same token. Use cart to review and confirm, cart remove to edit (text command)", "example": "cart add 1099511627776"},
             "nft store wish": {"desc": "Manage private asset or template listing alerts", "example": "nft store wish action:add kind:template target:12345"},
             "nft offer trade": {"desc": "Propose a direct exchange of 1–5 assets on each side", "example": "nft offer trade member:@User give:123 receive:456"},
             "nft offer respond": {"desc": "Review and accept or cancel a trade", "example": "nft offer respond trade_id:ID action:accept"},

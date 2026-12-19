@@ -271,7 +271,7 @@ class GalleryMedia:
             log.info("NFT artwork still loading after %.1fs, using placeholder", ART_TIMEOUT)
         return None
 
-    async def render(self, cards, page, pages, *, market=False):
+    async def render(self, cards, page, pages, *, market=False, heading=None):
         fields = await self._metadata([c['nft'] for c in cards])
         async def populate(card):
             metadata = fields[str(card['nft']['asset_id'])]
@@ -282,7 +282,7 @@ class GalleryMedia:
                 log.info("NFT thumbnail fallback (%s)", type(exc).__name__)
         await asyncio.gather(*(populate(card) for card in cards))
         async with self.render_slots:
-            return await asyncio.to_thread(draw_gallery, cards, page, pages, market=market)
+            return await asyncio.to_thread(draw_gallery, cards, page, pages, market=market, heading=heading)
 
 
 @lru_cache(maxsize=1)
@@ -372,13 +372,13 @@ def price_label(d, x, y, text, size, width):
     d.text((x, y), text, font=font, anchor='lm', fill=ORANGE)
 
 
-def draw_gallery(cards, page, pages, *, market=False):
+def draw_gallery(cards, page, pages, *, market=False, heading=None):
     count = len(cards)
     store = 'price' in cards[0]
     cols = 2 if count in (2,4) else 3
     height = 608 if count == 1 else 151 + 510 * math.ceil(count / cols)
     image = background(height, market).copy()
-    heading = 'NFT Market' if market else ('NFT Store' if store else 'My NFTs')
+    heading = heading or ('NFT Market' if market else ('NFT Store' if store else 'My NFTs'))
     d = ImageDraw.Draw(image)
     if count == 1:
         card = cards[0]
