@@ -130,6 +130,7 @@ export default function NFTMarket() {
             <h2>{item.name}</h2>
             <p>Asset #{item.asset_id}</p>
             <strong>{item.price} {item.currency}</strong>
+            {item.expires_at && <p>Expires <time dateTime={item.expires_at}>{new Date(item.expires_at).toLocaleString()}</time></p>}
             {authenticated
               ? <button className="orbit-primary" onClick={() => setSelected(item)}>Buy NFT</button>
               : !authLoading && <a className="orbit-secondary" href="/auth/discord?next=market">Sign in to buy</a>}

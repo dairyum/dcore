@@ -17,6 +17,7 @@ from tools.nft_cart import CartChanged, buy_cart, change_cart, inspect_cart, par
 from tools.nft_gallery import GALLERY_COLOR, GalleryMedia
 from tools.nft_marketplace import showcase
 from tools.nft_preview import draw_visibility
+from tools.nft_listing_rules import ListingRuleError
 from tools.nft_web_market import MarketError
 
 log = logging.getLogger(__name__)
@@ -71,7 +72,8 @@ class CheckoutView(discord.ui.View):
                 async def send(*args, **kwargs):
                     return await interaction.followup.send(*args, ephemeral=True, **kwargs)
 
-                await self.cog.show_cart(SimpleNamespace(author=interaction.user, guild=None, send=send, clean_prefix="."))
+                updated = SimpleNamespace(author=interaction.user, guild=None, send=send, clean_prefix=".")
+                await self.cog.show_cart(updated, coupon=self.checkout.get("coupon"), fallback=True)
                 return
             except MarketError as exc:
                 self.completed = True
@@ -110,10 +112,15 @@ class NFTCart(commands.Cog):
             if ctx.guild:
                 await ctx.send("I couldn't send a DM. Open a DM with me to use this command.")
 
-    async def show_cart(self, ctx):
+    async def show_cart(self, ctx, *, coupon=None, fallback=False):
         uid = str(ctx.author.id)
         try:
-            rows, unavailable, checkout, total = await asyncio.to_thread(inspect_cart, self.bot.db, uid)
+            rows, unavailable, checkout, total = await asyncio.to_thread(inspect_cart, self.bot.db, uid, coupon=coupon)
+        except ListingRuleError as exc:
+            await self.reply(ctx, str(exc) + " Use .cart to review regular prices.")
+            if fallback:
+                await self.show_cart(ctx)
+            return
         except PyMongoError:
             return await self.reply(ctx, "The NFT market is temporarily unavailable.")
         embed = discord.Embed(title="DCORE · NFT cart", color=GALLERY_COLOR)
@@ -122,13 +129,19 @@ class NFTCart(commands.Cog):
         elif checkout:
             token = rows[0]["list_token"]
             embed.description = f"**Total: {total:f} {token}** · {len(rows)} of 5 slots used"
+            if coupon:
+                regular = sum(Decimal(str(row["list_price"])) for row in rows)
+                embed.description += f"\nCoupon `{coupon}` · Discount **{regular - total:f} {token}**"
             embed.set_footer(text="Quote valid for 2 minutes · Items stay available to other buyers until you pay")
         else:
             embed.description = "Remove unavailable items or items priced in a different token before checkout."
         cards, alt = [], []
         for row in rows:
-            price = f"{Decimal(str(row['list_price'])):f} {row['list_token']}"
-            details = f"{price} · Seller ID `{row['user_id']}` · Asset `{row['asset_id']}`"
+            original = Decimal(str(row["list_price"]))
+            current = Decimal(row.get("cart_price", str(original)))
+            price = f"{current:f} {row['list_token']}"
+            discount = f" (was {original:f})" if current != original else ""
+            details = f"{price}{discount} · Seller ID `{row['user_id']}` · Asset `{row['asset_id']}`"
             name = str(row.get("name") or "NFT")[:90]
             embed.add_field(name=name, value=details, inline=False)
             alt.append(f"{name} · {details}")

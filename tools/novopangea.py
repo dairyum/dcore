@@ -18,7 +18,7 @@ from tools.wax_reads import AtomicMirrors
 COLLECTION = "novopangeaio"
 COLLECTION_URL = "https://wax.atomichub.io/explorer/collection/wax-mainnet/novopangeaio"
 OWNED_STATUSES = ["deposited", "claimed", "market_locked", "airdrop_locked", "bundle_locked",
-                  "multi_raffle_locked", "shop_locked"]
+                  "multi_raffle_locked", "shop_locked", "auction_locked"]
 log = logging.getLogger(__name__)
 
 

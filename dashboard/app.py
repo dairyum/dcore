@@ -2410,14 +2410,17 @@ def api_user_nfts():
     nfts_col = db['user_nfts']
     
     from tools.nft_deposits import inventory_query
+    from tools.nft_listing_rules import active_listing, utc
     fields = {"_id": 0, "asset_id": 1, "collection": 1, "schema_name": 1, "name": 1,
-              "image": 1, "img": 1, "template_id": 1, "estimated_value": 1, "status": 1,
+              "image": 1, "img": 1, "template_id": 1, "estimated_value": 1, "status": 1, "listing_expires": 1,
               "data.data.img": 1, "data.data.image": 1, "data.schema.schema_name": 1}
     nfts = list(nfts_col.find(inventory_query(uid), fields).sort("deposited_at", -1))
     collections = list(db['nft_collections'].find({"owner": uid}, {'_id': 0}).limit(20))
-    listing_count = sum(row.get("status") == "market_locked" for row in nfts)
+    now = utc()
+    listing_count = sum(active_listing(row, now) for row in nfts)
     
     for nft in nfts:
+        nft.pop("listing_expires", None)
         raw = nft.pop("data", None) or {}
         metadata = raw.get("data") or {}
         image = nft.pop("image", None) or nft.get("img") or metadata.get("img") or metadata.get("image")

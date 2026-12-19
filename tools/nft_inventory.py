@@ -80,7 +80,7 @@ async def batch_action(cog, ctx, ids, mode, *, price=None, token=None, name=None
             else:
                 update = {'$set': {'status': 'market_locked', 'list_price': price, 'list_token': token,
                     'listing_id': uuid4().hex, 'listed_at': datetime.now(timezone.utc).isoformat(),
-                    'store_guild': str(ctx.guild.id) if ctx.guild else None}}
+                    'store_guild': str(ctx.guild.id) if ctx.guild else None}, '$unset': {'listing_expires': ''}}
             result = cog.user_nfts.update_one({'_id': nft['_id'], 'user_id': sender, 'status': 'deposited'}, update, session=session)
             if not result.modified_count:
                 raise NFTActionError('A selected NFT changed. Nothing was transferred or listed.')
@@ -169,6 +169,8 @@ class NFTInventoryView(discord.ui.View):
             state = 'Keep'
         elif all(n.get('status') == 'market_locked' for n in items):
             state = 'Listed'
+        elif all(n.get('status') == 'auction_locked' for n in items):
+            state = 'Auction'
         elif all(n.get('status') == 'withdraw_pending' for n in items):
             state = 'Withdrawing'
         else:

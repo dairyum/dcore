@@ -46,6 +46,8 @@ def matches(row, query):
                     return False
                 if op == '$in' and value not in target:
                     return False
+                if op == '$type' and target == 'string' and not isinstance(value, str):
+                    return False
                 if op in ('$gte', '$gt', '$lte', '$lt'):
                     if value is MISSING or not {'$gte': lambda: value >= target, '$gt': lambda: value > target,
                         '$lte': lambda: value <= target, '$lt': lambda: value < target}[op]():

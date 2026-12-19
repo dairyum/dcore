@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from pymongo.errors import PyMongoError
+from tools.nft_listing_rules import REMOVE_LISTING, active_deadline, utc
 
 PAGE_SIZE = 16
 
@@ -21,7 +22,7 @@ def listings(db, session=None):
     config = db["nft_config"].find_one({"_id": "blocked_collections"}, session=session) or {}
     blocked = [*os.getenv("NFT_BLOCKED_COLLECTIONS", "").split(","), *config.get("collections", [])]
     return {"status": "market_locked", "collection": {"$nin": [v.strip() for v in blocked if v.strip()]},
-            "listing_id": {"$exists": True}, "list_price": {"$gt": 0}}
+            "listing_id": {"$exists": True}, "list_price": {"$gt": 0}, **active_deadline()}
 
 
 def card(row):
@@ -31,11 +32,14 @@ def card(row):
         image = None
     elif not image.startswith("https://"):
         image = "https://ipfs.io/ipfs/" + image.removeprefix("ipfs://")
-    return {"asset_id": row["asset_id"], "listing_id": row["listing_id"],
+    result = {"asset_id": row["asset_id"], "listing_id": row["listing_id"],
             "name": str(row.get("name") or "NFT")[:150], "img": image,
             "collection_name": row.get("collection"), "rarity": row.get("rarity"),
             "template": row.get("template_id"), "price": row["list_price"],
             "currency": row["list_token"], "listed_at": str(row.get("listed_at") or "")}
+    if isinstance(row.get("listing_expires"), datetime):
+        result["expires_at"] = row["listing_expires"].replace(tzinfo=timezone.utc).isoformat()
+    return result
 
 
 def review(db, uid, listing_id, session=None):
@@ -86,16 +90,17 @@ def settle(db, quote, session, *, source="dashboard"):
     return deliver_sale(db, row, uid, receipt, session, source=source)
 
 
-def deliver_sale(db, row, uid, receipt, session, *, source):
+def deliver_sale(db, row, uid, receipt, session, *, source, paid_price=None, coupon=None):
     """Transfer a reviewed listing and credit its seller after the caller debits the buyer in the same transaction."""
-    token, price, seller = row["list_token"], row["list_price"], row["user_id"]
-    now = datetime.now(timezone.utc)
+    token, seller = row["list_token"], row["user_id"]
+    price = row["list_price"] if paid_price is None else paid_price
+    now = utc()
     stamp = now.isoformat()
     selector = {k: row[k] for k in ("_id", "status", "listing_id", "user_id", "list_token", "list_price", "asset_id")}
-    changed = db["user_nfts"].update_one(selector, {
+    changed = db["user_nfts"].update_one({**selector, **active_deadline(now)}, {
         "$set": {"user_id": uid, "status": "deposited", "sold_at": stamp, "sold_to": uid,
                  "last_sale_price": price, "last_sale_token": token},
-        "$unset": {k: "" for k in ("listing_id", "listed_at", "list_price", "list_token", "store_guild")},
+        "$unset": REMOVE_LISTING,
         "$push": {"nft_history": {"kind": "sale", "from": seller, "to": uid, "at": stamp, "receipt": receipt}},
     }, session=session)
     if not changed.modified_count:
@@ -109,6 +114,7 @@ def deliver_sale(db, row, uid, receipt, session, *, source):
         "user_id": uid, "from": uid, "to": seller, "token": token, "amount": price,
         "timestamp": stamp, "timestamp_epoch": int(now.timestamp()), "asset_ids": [row["asset_id"]],
         "listing_id": row["listing_id"], "source": source,
+        **({"coupon": coupon, "original_price": row["list_price"]} if coupon else {}),
     }, session=session)
     return receipt
 
@@ -149,7 +155,8 @@ def market_routes(db, current_user, base_url):
         order = {"low": ("list_price", 1), "high": ("list_price", -1)}.get(request.args.get("sort"), ("listed_at", -1))
         collection = db["user_nfts"]
         fields = {key: 1 for key in ("asset_id", "listing_id", "name", "img", "image", "collection", "rarity",
-                                       "template_id", "list_price", "list_token", "listed_at", "data.data.img", "data.data.image")}
+                                       "template_id", "list_price", "list_token", "listed_at", "listing_expires",
+                                       "data.data.img", "data.data.image")}
         rows = collection.find(query, fields).sort([order, ("_id", -1)]).skip((page-1)*PAGE_SIZE).limit(PAGE_SIZE)
         return jsonify(items=[card(row) for row in rows], total=collection.count_documents(query),
                        page=page, page_size=PAGE_SIZE)

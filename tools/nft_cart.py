@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from pymongo.errors import DuplicateKeyError
 
+from tools.nft_listing_rules import ListingRuleError, consume_coupon, coupon_prices
 from tools.nft_web_market import MarketError, deliver_sale, listings, receipt_id, review, terms
 
 MAX_ITEMS = 5
@@ -78,14 +79,23 @@ def change_cart(db, uid, action, assets=()):
     raise MarketError("The cart was changed elsewhere. Open it again and retry.")
 
 
-def inspect_cart(db, uid, session=None):
+def inspect_cart(db, uid, session=None, *, coupon=None):
     cart = read_cart(db, uid, session)
     rows, unavailable = current_items(db, uid, cart["items"], session) if cart["items"] else ([], [])
     currencies = {row["list_token"] for row in rows}
     payable = bool(rows and not unavailable and len(currencies) == 1 and len(rows) <= MAX_ITEMS)
     checkout = {"buyer": uid, "revision": cart["revision"],
                 "terms": [terms(row, uid) for row in rows]} if payable else None
-    total = sum((Decimal(str(row["list_price"])) for row in rows), Decimal(0)) if payable else None
+    if coupon and not payable:
+        raise ListingRuleError("Add eligible items in one currency before applying a coupon.")
+    discounted = coupon_prices(db, coupon, rows, session) if coupon else {}
+    if coupon:
+        checkout["coupon"] = coupon
+        checkout["discounted"] = discounted
+    total = None
+    if payable:
+        total = sum((Decimal(discounted.get(row["listing_id"], str(row["list_price"]))) for row in rows), Decimal(0))
+        rows = [{**row, "cart_price": discounted.get(row["listing_id"], str(row["list_price"]))} for row in rows]
     return rows, unavailable, checkout, total
 
 
@@ -95,7 +105,11 @@ def buy_cart(db, checkout, session):
     existing = receipts.find_one({"_id": revision, "buyer": uid}, session=session)
     if existing:
         return existing
-    rows, _, latest, total = inspect_cart(db, uid, session)
+    coupon = checkout.get("coupon")
+    try:
+        rows, _, latest, total = inspect_cart(db, uid, session, coupon=coupon)
+    except ListingRuleError as exc:
+        raise CartChanged(str(exc) + " Review a new quote to continue.") from exc
     if latest != checkout or not latest:
         raise CartChanged("The cart or a listing changed. Review the updated cart before confirming again.")
     token = rows[0]["list_token"]
@@ -115,7 +129,14 @@ def buy_cart(db, checkout, session):
         {"$set": {token: float(balance - total)}}, session=session)
     if not debit.modified_count:
         raise MarketError("Could not debit the cart total. Nothing was purchased.")
-    purchased = [deliver_sale(db, row, uid, receipt_id(quote), session, source="discord_cart")
+    if coupon:
+        try:
+            consume_coupon(db, coupon, session)
+        except ListingRuleError as exc:
+            raise CartChanged(str(exc)) from exc
+    purchased = [deliver_sale(db, row, uid, receipt_id(quote), session, source="discord_cart",
+                              paid_price=float(row["cart_price"]) if row["listing_id"] in checkout.get("discounted", {}) else None,
+                              coupon=coupon if row["listing_id"] in checkout.get("discounted", {}) else None)
                  for row, quote in zip(rows, checkout["terms"])]
     result = {"_id": revision, "buyer": uid, "items": [str(row["asset_id"]) for row in rows],
               "sales": purchased, "token": token, "total": format(total, "f"), "created": datetime.now(timezone.utc)}

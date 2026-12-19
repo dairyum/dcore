@@ -161,6 +161,10 @@ def read_snapshot(db, specs, since):
             reserve(row["token"], amount, "giveaway", row["_id"])
         for row in db["community_shop_orders"].find({"status": "pending"}, {"token": 1, "price": 1}, session=session):
             reserve(row["token"], row["price"], "shop", row["_id"])
+        for row in db["nft_auctions"].find({"state": "open"}, {"token": 1, "bids": 1}, session=session):
+            if row["bids"]:
+                for bidder, amount in row["bids"].items():
+                    reserve(row["token"], amount, "nft_auction", f"{row['_id']}:{bidder}")
         for row in db["trivia_drops"].find({"amount": {"$gt": 0}}, {"token_symbol": 1, "amount": 1}, session=session):
             # Older single-round trivia pays outside a transaction, so only
             # flag the budget as unverified while settlement may be in flight.

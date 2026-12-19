@@ -227,6 +227,10 @@ def ensure_mongo_indexes():
         ("user_nfts", [("asset_id", 1)], {}),
         ("user_nfts", [("user_id", 1)], {}),
         ("user_nfts", [("status", 1)], {}),
+        ("user_nfts", [("status", 1), ("listing_expires", 1)], {}),
+        ("nft_auctions", [("state", 1), ("ends", 1)], {}),
+        ("nft_auctions", [("guild_id", 1), ("state", 1), ("ends", 1)], {}),
+        ("nft_coupons", [("seller", 1), ("active", 1), ("expires", 1)], {}),
         ("tiprain_requests", [("status", 1)], {}),
     ]
     for coll, keys, opts in specs:
@@ -460,7 +464,7 @@ async def reload_all_cogs():
 # -------------------------------------------------
 @bot.event
 async def on_command_error(ctx, error):
-    if isinstance(error, commands.CommandNotFound):
+    if isinstance(error, commands.CommandNotFound) or getattr(ctx, "nft_sales_error_handled", False):
         return
     
     # Prepara el reporte de error

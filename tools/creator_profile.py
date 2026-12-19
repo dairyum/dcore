@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import math
 import re
 from urllib.parse import urlsplit
+from tools.nft_listing_rules import active_deadline
 
 PAGE_SIZE = 24
 SNOWFLAKE = re.compile(r"[0-9]{15,22}")
@@ -72,7 +73,7 @@ def creator_profile(db, creator_id, page, collection=None, *, now=None):
     if not profile:
         return None
     now = now or datetime.now(timezone.utc)
-    active = {"user_id": creator_id, "status": "market_locked"}
+    active = {"user_id": creator_id, "status": "market_locked", **active_deadline(now)}
     catalog = {**active, "collection": collection} if collection else active
     assets = db["user_nfts"]
     collections = list(assets.aggregate([

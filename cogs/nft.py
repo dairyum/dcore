@@ -2,6 +2,7 @@ import discord
 from tools import nft_exchange as exchange
 from tools import nft_marketplace as market
 from tools.admin_access import bot_admin
+from tools.nft_listing_rules import REMOVE_LISTING, active_deadline
 from discord.ext import commands, tasks
 from discord.ui import Button, Select, View
 import aiohttp
@@ -318,13 +319,13 @@ class NFTMarketPaginationView(View):
     async def _page_listings(self, page):
         while True:
             anchor = self.page_starts[page]
-            query = self.query
+            query = {"$and": [self.query, active_deadline()]}
             front = []
             featured = self.store[1].get("products", []) if self.store else []
             if featured:
                 if page == 0:
                     front = await asyncio.to_thread(lambda: list(self.collection.find(
-                        {**self.query, "asset_id": {"$in": featured}})))
+                        {**query, "asset_id": {"$in": featured}})))
                     front.sort(key=lambda row: featured.index(row["asset_id"]))
                 query = {**query, "asset_id": {"$nin": featured}}
             if anchor:
@@ -399,12 +400,15 @@ class NFTMarketPaginationView(View):
         for nft_data in page_listings:
             collection = nft_data.get("collection_display") or nft_data.get("collection", "Unknown")
             mint = f" · #{nft_data['mint']}" if nft_data.get("mint") else ""
+            deadline = nft_data.get("listing_expires")
+            expiry = (f"\nExpires <t:{int(deadline.replace(tzinfo=timezone.utc).timestamp())}:R>"
+                      if isinstance(deadline, datetime) else "")
             embed.add_field(
                 name=f"🎨 {str(nft_data.get('name') or 'Unnamed')[:100]}",
                 value=(
                     f"{collection}{mint}\n"
                     f"**{listing_price(nft_data)}** · `{nft_data['asset_id']}`\n"
-                    f"{nft_data.get('rarity') or 'Unrated'} · {str(nft_data.get('listed_at') or '')[:10]} · <@{nft_data.get('user_id')}>"
+                    f"{nft_data.get('rarity') or 'Unrated'} · {str(nft_data.get('listed_at') or '')[:10]} · <@{nft_data.get('user_id')}>{expiry}"
                 ),
                 inline=True
             )
@@ -1066,6 +1070,10 @@ class NFTWallet(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
             return
 
+        if nft.get("status") == "auction_locked":
+            await ctx.send("This NFT is reserved for an auction. Check the auction status before withdrawing.", ephemeral=True)
+            return
+
         wax_address = wax_address.strip().lower()
         if not re.fullmatch(r"[a-z1-5.]{1,12}", wax_address) or wax_address == WAX_ACCOUNT:
             await ctx.send("❌ Enter a valid external WAX account.", ephemeral=True)
@@ -1184,7 +1192,7 @@ class NFTWallet(commands.Cog):
                     "listed_at": datetime.now(timezone.utc).isoformat(),
                     "listing_id": uuid4().hex,
                     "store_guild": str(ctx.guild.id) if ctx.guild else None,
-                }},
+                }, "$unset": {"listing_expires": ""}},
                 return_document=True
             )
         )
@@ -1228,7 +1236,7 @@ class NFTWallet(commands.Cog):
             None,
             lambda: self.user_nfts.find_one_and_update(
                 {"asset_id": asset_id, "user_id": user_id, "status": "market_locked"},
-                {"$set": {"status": "deposited"}, "$unset": {"list_price": "", "list_token": "", "listed_at": "", "listing_id": "", "store_guild": ""}},
+                {"$set": {"status": "deposited"}, "$unset": REMOVE_LISTING},
                 return_document=True
             )
         )
@@ -1260,7 +1268,7 @@ class NFTWallet(commands.Cog):
             await ctx.send(embed=embed, ephemeral=True)
             return
 
-        query = {"status": "market_locked"}
+        query = {"status": "market_locked", **active_deadline()}
         if collection:
             query["collection"] = collection.lower()
 
@@ -1338,7 +1346,7 @@ class NFTWallet(commands.Cog):
             "$set": {"user_id": purchase["buyer"], "status": "deposited",
                      "last_sale_price": price, "last_sale_token": token,
                      "sold_at": datetime.now(timezone.utc).isoformat(), "sold_to": purchase["buyer"]},
-            "$unset": {"list_price": "", "list_token": "", "listed_at": "", "listing_id": "", "store_guild": "", "purchase": ""},
+            "$unset": {**REMOVE_LISTING, "purchase": ""},
             "$push": {"nft_history": self._nft_event("sale", purchase["seller"], purchase["buyer"])},
         })
         if result.modified_count:
@@ -1360,7 +1368,8 @@ class NFTWallet(commands.Cog):
             return
 
         loop = asyncio.get_event_loop()
-        nft = await loop.run_in_executor(None, lambda: self.user_nfts.find_one({"asset_id": asset_id, "status": "market_locked"}))
+        nft = await loop.run_in_executor(None, lambda: self.user_nfts.find_one(
+            {"asset_id": asset_id, "status": "market_locked", **active_deadline()}))
 
         if snapshot and (not nft or any(nft.get(field) != snapshot.get(field) for field in
                                       ("_id", "listing_id", "listed_at", "user_id", "list_price", "list_token"))):
@@ -1436,6 +1445,7 @@ class NFTWallet(commands.Cog):
         listing = {key: nft.get(key) for key in
                    ("_id", "user_id", "listed_at", "listing_id", "list_price", "list_token")}
         listing["status"] = "market_locked"
+        listing.update(active_deadline())
         locked = await asyncio.to_thread(
             self.user_nfts.find_one_and_update, listing,
             {"$set": {"status": "market_sold_pending", "purchase": purchase}},
@@ -1870,7 +1880,7 @@ class NFTWallet(commands.Cog):
                 file.close()
 
     async def _show_nft_store(self, ctx, creator=None):
-        query = {"status": "market_locked"}
+        query = {"status": "market_locked", **active_deadline()}
         if creator:
             query["user_id"] = str(creator.id)
             store = {"name": f"{creator.display_name}'s NFT store"}
@@ -1913,7 +1923,7 @@ class NFTWallet(commands.Cog):
         if products:
             scope = [{"store_guild": str(ctx.guild.id)}, {"collection": {"$in": collections}}]
             choices = await asyncio.to_thread(lambda: list(self.user_nfts.find({
-                "status": "market_locked", "$or": scope, "asset_id": {"$in": products}}, {"asset_id": 1})))
+                "status": "market_locked", **active_deadline(), "$or": scope, "asset_id": {"$in": products}}, {"asset_id": 1})))
             if {r["asset_id"] for r in choices} != set(products):
                 return await ctx.send("Choose active listings in this server or its featured collections.", ephemeral=True)
         await asyncio.to_thread(self.bot.db["nft_stores"].update_one, {"_id": str(ctx.guild.id)},
@@ -1978,7 +1988,7 @@ class NFTWallet(commands.Cog):
                         "status": "market_locked", "list_price": price, "list_token": token,
                         "listing_id": uuid4().hex, "listed_at": datetime.now(timezone.utc).isoformat(),
                         "store_guild": str(ctx.guild.id) if ctx.guild else None,
-                    }}, session=session)
+                    }, "$unset": {"listing_expires": ""}}, session=session)
             await nft_transaction(self.bot.db, publish)
         except NFTActionError as exc:
             await ctx.send(str(exc), ephemeral=True)
@@ -1993,7 +2003,7 @@ class NFTWallet(commands.Cog):
             await ctx.send(str(exc), ephemeral=True)
             return
         result = await asyncio.to_thread(self.user_nfts.update_one,
-            {"asset_id": asset_id, "user_id": str(ctx.author.id), "status": "market_locked",
+            {"asset_id": asset_id, "user_id": str(ctx.author.id), "status": "market_locked", **active_deadline(),
              "$or": [{"list_price": {"$ne": price}}, {"list_token": {"$ne": token}}]},
             {"$set": {"list_price": price, "list_token": token, "listing_id": uuid4().hex,
                       "listed_at": datetime.now(timezone.utc).isoformat()}})
@@ -2015,7 +2025,7 @@ class NFTWallet(commands.Cog):
             return
         buyer = str(ctx.author.id)
         listing = await asyncio.to_thread(self.user_nfts.find_one,
-            {"asset_id": asset_id, "status": "market_locked", "user_id": {"$ne": buyer}})
+            {"asset_id": asset_id, "status": "market_locked", "user_id": {"$ne": buyer}, **active_deadline()})
         if not listing:
             await ctx.send("Choose an active listing from another seller.", ephemeral=True)
             return
@@ -2102,8 +2112,7 @@ class NFTWallet(commands.Cog):
         for asset in assets:
             self.user_nfts.update_one({"_id": asset["_id"]}, {
                 "$set": {"user_id": buyer, "status": "deposited"},
-                "$unset": {"bundle_id": "", "listing_id": "", "listed_at": "", "list_price": "",
-                           "list_token": "", "store_guild": ""},
+                "$unset": {"bundle_id": "", **REMOVE_LISTING},
                 "$push": {"nft_history": self._nft_event("sale", seller, buyer)},
             }, session=session)
         now = datetime.now(timezone.utc)
@@ -2132,7 +2141,7 @@ class NFTWallet(commands.Cog):
             if not current:
                 raise NFTActionError("This offer expired or the terms changed. Review /nft offer list.")
             asset = self.user_nfts.find_one({**current["snapshot"], "user_id": current["seller"],
-                                             "status": "market_locked"}, session=session)
+                                             "status": "market_locked", **active_deadline()}, session=session)
             if not asset:
                 raise NFTActionError("The listing changed. Ask for a new offer.")
             self._nft_checkout(current, [asset], session)
@@ -2379,6 +2388,7 @@ class NFTWallet(commands.Cog):
         subscriptions = await asyncio.to_thread(lambda: list(follows.find({})))
         for sub in subscriptions:
             query = {"collection": sub["collection"], "status": "market_locked", "listing_id": {"$exists": True},
+                     **active_deadline(),
                      "$or": [{"listed_at": {"$gt": sub["cursor"]}},
                              {"listed_at": sub["cursor"], "listing_id": {"$gt": sub["tie"]}}]}
             rows = await asyncio.to_thread(lambda: list(self.user_nfts.find(query)

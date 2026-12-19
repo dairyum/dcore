@@ -12,6 +12,7 @@ import discord
 from tools.alert_digest import enqueue_digest
 from tools.nft_actions import NFTActionError
 from tools.nft_deposits import inventory_query
+from tools.nft_listing_rules import active_deadline, active_listing
 from tools.novopangea import COLLECTION
 from tools.quiet_hours import quiet_delivery
 
@@ -79,10 +80,11 @@ def pinned(db, uid, rows):
 
 
 def showcase(db, uid):
-    rows = list(db["user_nfts"].find({**inventory_query(uid), "status": {"$in": ["deposited", "market_locked", "claimed"]}},
-        {"collection": 1, "asset_id": 1, "status": 1, "template_id": 1}))
+    rows = list(db["user_nfts"].find({**inventory_query(uid), "status": {"$in": ["deposited", "market_locked", "claimed", "auction_locked"]}},
+        {"collection": 1, "asset_id": 1, "status": 1, "template_id": 1, "listing_expires": 1}))
     counts = Counter(r.get("collection") or "Unknown" for r in rows)
-    listed = sum(r["status"] == "market_locked" for r in rows)
+    now = utc()
+    listed = sum(active_listing(row, now) for row in rows)
     badges = [name for name, condition in (("Collector", len(rows) >= 1), ("Curator", len(counts) >= 3),
               ("Archivist", len(rows) >= 25), ("Merchant", listed >= 1)) if condition]
     return len(rows), listed, counts, badges
@@ -111,7 +113,7 @@ async def profile(cog, ctx, member, public):
 
 def wish_query(sub):
     field = "asset_id" if sub["kind"] == "asset" else "template_id"
-    return {"status": "market_locked", field: sub["target"], "user_id": {"$ne": sub["uid"]},
+    return {"status": "market_locked", **active_deadline(), field: sub["target"], "user_id": {"$ne": sub["uid"]},
             "listing_id": {"$exists": True}, "$or": [{"listed_at": {"$gt": sub["cursor"]}},
             {"listed_at": sub["cursor"], "listing_id": {"$gt": sub["tie"]}}]}
 
@@ -174,7 +176,7 @@ def sources(db, missing):
     ids = [str(item["id"]) for item in missing]
     if not ids:
         return {}
-    rows = db["user_nfts"].find({"status": "market_locked", "collection": COLLECTION,
+    rows = db["user_nfts"].find({"status": "market_locked", **active_deadline(), "collection": COLLECTION,
                                  "template_id": {"$in": ids}}).sort("listed_at", -1)
     matches = {}
     for r in rows:
