@@ -40,3 +40,21 @@ GAMES = {
     "pixelguess": ("Guess an image as it becomes clearer", "pixelguess"),
     "story": ("Choose a shared adventure by voting A or B", "story lost on Mars"),
 }
+
+EXTRAS = {
+    "arrest": ("Make a fictional arrest card", "arrest @Alex"),
+    "passport": ("Collect a space travel stamp based on mined blocks", "passport"),
+    "job": ("Invent an alternate career and illustrate your uniform", "job space exploration"),
+    "superpower": ("Roll a power and an absurd weakness", "superpower"),
+    "duelpic": ("Stage a two-player showdown poster", "duelpic @Alex"),
+    "compress": ("Compress an attached image or video", "compress"),
+    "palette": ("Extract dominant colors and HEX codes", "palette"),
+    "mockup": ("Preview an attached logo on merchandise", "mockup cap and hoodie"),
+    "timezone": ("Convert from the first zone to all listed zones", "timezone 18:00 | Europe/Madrid Asia/Tokyo"),
+    "remind": ("Schedule a DM or add channel for a server reminder (UTC)", "remind tomorrow at 5pm team meeting"),
+    "short": ("Create expiring links or check stats (Manage Server)", "short https://example.org 7d"),
+    "docdiff": ("Compare two TXT, MD, CSV, PDF or DOCX attachments", "docdiff"),
+    "brandkit": ("Create a palette, font pairing, banner and logo concepts", "brandkit Lunar Racing"),
+    "faqbot": ("Ask about server docs. Managers use add, list or remove", "faqbot How do I join?"),
+    "serverkit": ("Draft server categories, channels, roles and permissions", "serverkit retro gaming guild"),
+}

@@ -38,6 +38,9 @@ qrcode>=7.4.0
 # AI
 google-generativeai>=0.4.0
 edge-tts>=7.0
+pypdf>=6.0
+python-dateutil>=2.9
+tzdata
 
 # Utilities & Security
 python-dotenv>=1.0.0

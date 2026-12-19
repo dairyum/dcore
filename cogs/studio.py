@@ -12,7 +12,8 @@ from discord.ext import commands
 
 from tools import studio_api as api
 from tools.ratelimit import owner_cooldown
-from tools.studio_catalog import TOOLS
+from tools.studio_catalog import TOOLS, EXTRAS
+CATALOG = {**TOOLS, **EXTRAS}
 from tools.studio_media import StudioError, card, transform
 
 LOG = logging.getLogger(__name__)
@@ -100,7 +101,7 @@ def tool(name):
     # discord.py inspects the qualified name to skip self and ctx in cog methods.
     run.__name__ = name
     run.__qualname__ = f"Studio.{name}"
-    return commands.command(name=name, help=TOOLS[name][0])(run)
+    return commands.command(name=name, help=CATALOG[name][0])(run)
 
 
 class Studio(commands.Cog):
@@ -144,7 +145,9 @@ class Studio(commands.Cog):
             try:
                 text, data = await asyncio.wait_for(self.process(ctx, name, arg), timeout=300)
                 files = []
-                if data:
+                if isinstance(data, discord.File):
+                    files.append(data)
+                elif data:
                     ext = "mp3" if name == "voice" else "png"
                     files.append(discord.File(io.BytesIO(data), filename=f"{name}.{ext}"))
                 if len(text) > 1900:
@@ -154,7 +157,7 @@ class Studio(commands.Cog):
             except commands.BadArgument:
                 await msg.edit(content="I couldn't find that user. Try mentioning them.")
             except StudioError as exc:
-                await msg.edit(content=f"{exc}\nExample: `{ctx.prefix}{TOOLS[name][1]}`")
+                await msg.edit(content=f"{exc}\nExample: `{ctx.prefix}{CATALOG[name][1]}`")
             except Exception as exc:
                 LOG.warning("Studio %s failed: %s", name, type(exc).__name__)
                 await msg.edit(content="Request failed. Check the file, permissions and provider status.")
@@ -163,6 +166,9 @@ class Studio(commands.Cog):
 
 
     async def process(self, ctx, name, arg):
+        if name in EXTRAS:
+            from cogs.studio_extra import extra
+            return await extra(self, ctx, name, arg)
         uid = ctx.author.id
         scope = (ctx.channel.id, uid)
         if name in ("wanted", "aura"):
@@ -303,6 +309,21 @@ class Studio(commands.Cog):
     search = tool("search")
     brainstorm = tool("brainstorm")
     recognize = tool("recognize")
+    arrest = tool("arrest")
+    passport = tool("passport")
+    job = tool("job")
+    superpower = tool("superpower")
+    duelpic = tool("duelpic")
+    compress = tool("compress")
+    palette = tool("palette")
+    mockup = tool("mockup")
+    timezone = tool("timezone")
+    remind = tool("remind")
+    short = tool("short")
+    docdiff = tool("docdiff")
+    brandkit = tool("brandkit")
+    faqbot = tool("faqbot")
+    serverkit = tool("serverkit")
 
 
 async def setup(bot):

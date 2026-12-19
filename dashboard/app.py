@@ -34,6 +34,7 @@ from tools.admin_access import panel_admin as _is_admin
 from tools.guild_policy import read_policy
 from tools.guild_policy_web import policy_routes
 from tools.nft_web_market import market_routes
+from tools.studio_links import link_routes
 
 load_dotenv(PROJECT_ENV)
 
@@ -544,6 +545,7 @@ SUPPORT_SERVER = os.getenv("SUPPORT_SERVER", "https://discord.gg/tempest")
 TOPGG_URL = os.getenv("TOPGG_URL", "https://top.gg/bot/1131700243071783013")
 
 db = open_database()
+app.register_blueprint(link_routes(db))
 app.register_blueprint(market_routes(db, get_current_user, DASHBOARD_BASE_URL))
 
 ALCOR_WAX_TOKENS = {
@@ -1200,7 +1202,7 @@ def api_mining():
 
 @app.route('/api/commands')
 def api_commands():
-    from tools.studio_catalog import TOOLS, GAMES
+    from tools.studio_catalog import TOOLS, GAMES, EXTRAS
     from tools.community_feature_commands import COMMUNITY_FEATURE_COMMANDS
     from tools.retired_commands import is_retired_command
     community = COMMAND_SECTIONS["community"]
@@ -1215,7 +1217,7 @@ def api_commands():
     catalog["ai"] = {**ai, "commands": {
         **ai["commands"],
         **{name: {"desc": desc, "example": "." + example}
-           for name, (desc, example) in {**TOOLS, **GAMES}.items()},
+           for name, (desc, example) in {**TOOLS, **GAMES, **EXTRAS}.items()},
     }}
     command_usage_col = db['command_usage']
     seven_days_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")

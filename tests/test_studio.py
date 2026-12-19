@@ -14,7 +14,7 @@ from cogs.studio_games import PICTURES, picture, normalize, StudioGames
 from tools import studio_api as api
 from tools.retired_commands import unload_retired_commands
 from tools.studio_media import StudioError, ROOT, transform, card
-from tools.studio_catalog import TOOLS, GAMES
+from tools.studio_catalog import TOOLS, GAMES, EXTRAS
 
 PNG = (ROOT / "assets/help/emojis/dcore_mascot.png").read_bytes()
 
@@ -54,8 +54,8 @@ class StudioTests(unittest.IsolatedAsyncioTestCase):
             for ext in ("studio", "studio_games", "imagine", "meme"):
                 await bot.load_extension("cogs." + ext)
             await unload_retired_commands(bot)
-            self.assertEqual(len(TOOLS) + len(GAMES) + 1, 38)
-            for name in {**TOOLS, **GAMES}:
+            self.assertEqual(len(TOOLS) + len(GAMES) + len(EXTRAS) + 1, 53)
+            for name in {**TOOLS, **GAMES, **EXTRAS}:
                 cmd = bot.get_command(name)
                 self.assertIsNotNone(cmd, name)
                 self.assertNotIn("ctx", cmd.clean_params)

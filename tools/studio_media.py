@@ -99,3 +99,40 @@ def card(kind, uid, name, avatar):
             label(1065 + i * 90, f"{title}    {score}/100", 61, color="#fff7de")
         label(1404, "DCORE   /   DAILY AURA   /   JUST FOR FUN", 36)
     return encode(canvas)
+
+def social_card(kind, users, blocks=0):
+    with Image.open(ROOT / "assets/studio" / f"{kind}.png") as source:
+        canvas = source.convert("RGB").resize((1536, 1024))
+    draw = ImageDraw.Draw(canvas)
+
+    def title(x, y, text, width, size=72, color="#ffce78"):
+        text = " ".join(text.split())[:45]
+        while True:
+            font = ImageFont.truetype(str(ROOT / "fonts/LilitaOne-Regular.ttf"), size)
+            if draw.textlength(text, font) <= width:
+                break
+            size -= 2
+        draw.text((x,y), text, fill=color, font=font, anchor="mm", stroke_width=3, stroke_fill="#080810")
+
+    for index, (name, data) in enumerate(users):
+        x = (325,1211)[index] if kind == "duelpic" else 355
+        face = ImageOps.fit(decode(data), (420,420))
+        canvas.paste(face, (x-210,300), face)
+        title(x, 800, name, 510, 68, "white")
+    if kind == "duelpic":
+        title(768, 925, "DCORE   /   DUEL NIGHT", 750, 45)
+    else:
+        if kind == "passport":
+            rank = next(rank for n,rank in [(1000,"Galaxy Pioneer"),(100,"Mars Explorer"),(1,"Moon Miner"),(0,"Earth Visitor")] if blocks >= n)
+            lines = ("TRAVEL STAMP", rank, "MINING ACHIEVEMENT", f"{blocks:,} blocks mined")
+        elif kind == "arrest":
+            lines = ("CHARGE", random.choice(["Stealing gravity", "Pirating the moon", "Smuggling memes", "Speeding on a snail"]),
+                     "SENTENCE", random.choice(["100 dad jokes", "One week in slow mode", "Polish 42 asteroids"]))
+        else:
+            lines = ("POWER", random.choice(["Time travel", "Teleportation", "Mind reading", "Invisibility", "Laser vision"]),
+                     "WEAKNESS", random.choice(["Only works on Tuesdays", "Disabled by pizza", "Requires wet socks", "Costs one sneeze"]))
+        for i, line in enumerate(lines):
+            title(1030, (360,455,615,710)[i], line, 760, 46 if i%2 == 0 else 83,
+                  "#ffcc74" if i%2 == 0 else "white")
+        title(768, 917, "DCORE   /   FICTIONAL GAME CARD", 1000, 36)
+    return encode(canvas)

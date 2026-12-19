@@ -1,6 +1,6 @@
 # DCORE Studio
 
-Use the prefix configured for your server. Examples below use a dot. Find all 38 commands under **AI & Images** in Discord help and on the dashboard.
+Use the prefix configured for your server. Examples below use a dot. Find all 53 commands under **AI & Images** in Discord help and on the dashboard.
 
 Studio uses English for messages, AI answers, game prompts and card labels. OCR and transcription preserve the original wording. Speech reads the text you supply using a US English voice by default.
 
@@ -51,3 +51,23 @@ Only one game can run in a channel at a time.
 - `.bomb` gives players 15 seconds to join with `+`. Two to eight players take turns solving sums against the clock.
 - `.pixelguess` reveals five clues six seconds apart. Type your guess in English.
 - `.story Mission to Mars` runs three 20-second votes followed by a finale. Type A or B to decide what happens next.
+
+## Social cards and creative tools
+
+- `.arrest @Alex` and `.superpower @Alex` create fictional game cards with random charges or powers. Omit the mention for your own card.
+- `.passport` shows your lifetime mining achievement and a travel stamp. Earth, Moon, Mars and Galaxy ranks unlock at 0, 1, 100 and 1,000 mined blocks. This is a game collectible separate from the NFT passport.
+- `.duelpic @Alex` pairs you with an opponent. Mention two players to stage their matchup.
+- `.job space travel` invents an alternate career and illustrates your avatar in uniform.
+- `.mockup baseball cap` uses an attached logo as an image reference. Check the generated lettering and proportions before printing.
+- `.brandkit Lunar Racing` drafts a palette, font pairing, banner and three logo concepts on one sheet.
+- `.serverkit multiplayer racing league` suggests a channel structure, roles, onboarding and permissions. It does not modify your server.
+
+## Community tools
+
+- `.compress` accepts still images and MP4, MOV, WebM or MKV files up to 40 MB. FFmpeg must be on PATH for video. Output is lossy WebP or MP4 under 9.5 MB. The original file remains untouched.
+- `.palette` lists up to six HEX colors and approximate proportions, ignoring transparent pixels.
+- `.docdiff` compares the extracted text of two attachments in upload order. Use TXT, MD, CSV, DOCX or selectable-text PDF files up to 40 pages and 60,000 characters per document. The result is posted in the same channel. Scanned pages and formatting changes are not compared.
+- `.timezone 2027-04-15 18:00 | Europe/Madrid America/New_York Asia/Tokyo` converts from the first listed zone. Omit the time for the current time. Use IANA zone names.
+- `.remind in 20 minutes to vote`, `.remind tomorrow at 5pm team call` and `.remind 2027-01-10T18:00 | tournament` schedule a DM. Times use UTC unless an ISO offset is supplied. The request itself is visible where you type it. Managers can use `.remind channel in 2 hours tournament`. The worker checks MongoDB every 15 seconds and retries Discord delivery failures twice, five minutes apart.
+- `.short https://example.org 12h` creates a link with a destination preview. Use 1–99 hours or days, default 7 days. `.short stats CODE` counts confirmed redirects, not unique visitors. Both commands require Manage Server. Configure DASHBOARD_BASE_URL on the bot, serve /s/<code> over HTTPS on the dashboard and use the same database for both. Expired links stop working immediately. Stats are retained for about one extra day.
+- `.faqbot add rules` with a document attachment publishes it for the whole server. Managers may replace it by name or use `.faqbot remove rules`. Only upload material approved for public answers and AI processing. Members can use `.faqbot list` and `.faqbot How can I join?`. The assistant retrieves up to six matching excerpts from up to 50 stored server documents and cites document names. It does not train a model or read unrelated channel history.

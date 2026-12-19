@@ -197,6 +197,9 @@ def ensure_mongo_indexes():
     los loops de notificacion hacen COLLSCAN sobre toda la coleccion, que es
     lo que dispara el consumo de Atlas."""
     specs = [
+        ("studio_reminders", [("state", 1), ("due", 1)], {}),
+        ("studio_faq", [("guild", 1)], {}),
+        ("studio_links", [("purge_at", 1)], {"expireAfterSeconds": 0}),
         ("mine_claims", [("created", 1)], {"expireAfterSeconds": 7 * 86400}),
         ("mine_daily", [("day", 1), ("user_id", 1)], {}),
         ("mine_daily", [("user_id", 1), ("day", 1)], {}),

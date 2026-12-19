@@ -4,7 +4,7 @@ from discord.ui import Button, View
 import asyncio
 from tools.embeds import FOOTER_TEXT
 from tools.help_ui import ModernHelpMenu, search_embed
-from tools.studio_catalog import TOOLS, GAMES
+from tools.studio_catalog import TOOLS, GAMES, EXTRAS
 from tools.help_branding import COLOR, emoji, help_files, prepare_emojis
 from tools.community_feature_commands import COMMUNITY_FEATURE_COMMANDS
 
@@ -156,7 +156,7 @@ COMMAND_SECTIONS = {
             "imagine <prompt>": {"desc": "Generate images with style and size tags", "example": "imagine [wide] [anime] a cyberpunk city"},
             "imagine_models": {"desc": "View available AI image models", "example": "imagine_models"},
             "caption <image>": {"desc": "Have the AI describe an uploaded image", "example": "caption [attach image]"},
-            **{name: {"desc": desc, "example": example} for name, (desc, example) in {**TOOLS, **GAMES}.items()},
+            **{name: {"desc": desc, "example": example} for name, (desc, example) in {**TOOLS, **GAMES, **EXTRAS}.items()},
         }
     },
     "tokens": {
