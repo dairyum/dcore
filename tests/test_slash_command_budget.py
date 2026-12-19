@@ -39,6 +39,9 @@ class SlashBudgetTests(unittest.TestCase):
         self.assertFalse(converted & roots)
         new_text = {"access", "quiet", "checkin", "incident", "wallet_history", "wallet_health",
                     "cart", "preview", "auction", "coupon", "listuntil"}
+        new_text.update({"wax", "resources", "ram", "tx", "contract", "holders", "tokencheck", "pools",
+                         "slippage", "permissions", "jobs", "bounty", "partners", "snapshot", "governance",
+                         "fundraise", "translate", "gamestatus", "verify", "roadmap"})
         self.assertTrue(new_text <= text_commands)
         self.assertFalse(new_text & roots)
         print(f"Slash roots: {len(roots)} / 100; {len(converted)} secondary commands are text-only")

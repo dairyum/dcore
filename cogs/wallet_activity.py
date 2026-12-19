@@ -9,6 +9,7 @@ from pymongo.errors import PyMongoError
 from tools.admin_access import bot_admin
 from tools.operation_receipts import explorer_url
 from tools.wallet_activity import parse_filters, wallet_health, wallet_history
+from tools.ratelimit import owner_cooldown
 
 ORANGE = 0xFF994C
 PAGE_SIZE = 8
@@ -105,7 +106,7 @@ class WalletActivity(commands.Cog):
                            delete_after=12, allowed_mentions=discord.AllowedMentions.none())
 
     @commands.command(name="wallet_history", help="Private wallet history. Filters: since= until= token= network= status= kind=.")
-    @commands.cooldown(2, 15, commands.BucketType.user)
+    @owner_cooldown(2, 15, commands.BucketType.user)
     async def wallet_history_command(self, ctx, *, filters=""):
         try:
             parsed = parse_filters(filters)
@@ -119,7 +120,7 @@ class WalletActivity(commands.Cog):
         await self.private_reply(ctx, embed=view.render(), view=view if rows else None)
 
     @commands.command(name="wallet_health", help="Private report on withdrawals, deposit reviews and Discord log failures.")
-    @commands.cooldown(1, 15, commands.BucketType.user)
+    @owner_cooldown(1, 15, commands.BucketType.user)
     async def wallet_health_command(self, ctx):
         if not bot_admin(self.bot, ctx.author.id):
             return await self.private_reply(ctx, text="This report is available to configured DCORE bot administrators.")

@@ -76,13 +76,33 @@ def _pool_route(values, max_hops):
     return pools
 
 
+def _pool_token(token):
+    """Accept Alcor's canonical token ID while checking both identity forms."""
+    symbol = token["symbol"]
+    contract = token.get("contract")
+    identifier = token.get("id")
+    if not isinstance(symbol, str) or not re.fullmatch(r"[A-Z]{1,7}", symbol):
+        raise ValueError("Invalid pool token symbol.")
+    if identifier is not None:
+        prefix = symbol.lower() + "-"
+        if not isinstance(identifier, str) or not identifier.startswith(prefix):
+            raise ValueError("Pool token ID does not match its symbol.")
+        implied = identifier[len(prefix):]
+        if contract is not None and contract != implied:
+            raise ValueError("Conflicting pool token contracts.")
+        contract = implied
+    if not isinstance(contract, str) or not re.fullmatch(r"[a-z1-5.]{1,12}", contract):
+        raise ValueError("Invalid pool token contract.")
+    return symbol, contract
+
+
 def _pool_details(details, pools, source, target):
     if details is None:
         return (), ()
     current, path, fees = source, [source[0]], []
     for pool in pools:
         record = details[str(pool)]
-        tokens = [(record[key]["symbol"], record[key]["contract"]) for key in ("tokenA", "tokenB")]
+        tokens = [_pool_token(record[key]) for key in ("tokenA", "tokenB")]
         if current not in tokens or tokens[0] == tokens[1]:
             raise ValueError("Discontinuous Alcor route.")
         current = tokens[1 - tokens.index(current)]

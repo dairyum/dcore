@@ -231,6 +231,11 @@ def ensure_mongo_indexes():
         ("nft_auctions", [("state", 1), ("ends", 1)], {}),
         ("nft_auctions", [("guild_id", 1), ("state", 1), ("ends", 1)], {}),
         ("nft_coupons", [("seller", 1), ("active", 1), ("expires", 1)], {}),
+        ("web3_board", [("guild_id", 1), ("kind", 1), ("active", 1), ("created", -1)], {}),
+        ("web3_funds", [("guild_id", 1), ("kind", 1), ("state", 1)], {}),
+        ("web3_funds", [("state", 1)], {}),
+        ("web3_snapshots", [("guild_id", 1), ("created", -1)], {}),
+        ("web3_proposals", [("guild_id", 1), ("created", -1)], {}),
         ("tiprain_requests", [("status", 1)], {}),
     ]
     for coll, keys, opts in specs:
