@@ -772,10 +772,9 @@ COMMAND_SECTIONS = {
             "ai_clear": {"desc": "Clear AI conversation history", "example": "/ai_clear"},
             "ai_status": {"desc": "Check AI agent status", "example": "/ai_status"},
             "chat": {"desc": "Talk to DTempestV0 (Arcee AI)", "example": "/chat Hello"},
-            "imagine": {"desc": "Generate an image with AI", "example": "/imagine a cyberpunk city"},
+            "imagine": {"desc": "Generate images with style and size tags", "example": "/imagine [wide] [anime] a cyberpunk city"},
             "imagine_models": {"desc": "View available AI image models", "example": "/imagine_models"},
             "caption": {"desc": "Have the AI describe an uploaded image", "example": "/caption [attach image]"},
-            "meme": {"desc": "Generate a random crypto meme with AI", "example": "/meme Bitcoin"},
         }
     },
     "tokens": {
@@ -1201,6 +1200,7 @@ def api_mining():
 
 @app.route('/api/commands')
 def api_commands():
+    from tools.studio_catalog import TOOLS, GAMES
     from tools.community_feature_commands import COMMUNITY_FEATURE_COMMANDS
     from tools.retired_commands import is_retired_command
     community = COMMAND_SECTIONS["community"]
@@ -1211,6 +1211,12 @@ def api_commands():
         }
            for name, entry in COMMUNITY_FEATURE_COMMANDS.items()},
     }}}
+    ai = catalog["ai"]
+    catalog["ai"] = {**ai, "commands": {
+        **ai["commands"],
+        **{name: {"desc": desc, "example": "." + example}
+           for name, (desc, example) in {**TOOLS, **GAMES}.items()},
+    }}
     command_usage_col = db['command_usage']
     seven_days_ago = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
 

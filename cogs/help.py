@@ -4,6 +4,7 @@ from discord.ui import Button, View
 import asyncio
 from tools.embeds import FOOTER_TEXT
 from tools.help_ui import ModernHelpMenu, search_embed
+from tools.studio_catalog import TOOLS, GAMES
 from tools.help_branding import COLOR, emoji, help_files, prepare_emojis
 from tools.community_feature_commands import COMMUNITY_FEATURE_COMMANDS
 
@@ -152,10 +153,10 @@ COMMAND_SECTIONS = {
             "ai_clear": {"desc": "Clear AI conversation history", "example": "ai_clear"},
             "ai_status": {"desc": "Check AI agent status", "example": "ai_status"},
             "chat <message>": {"desc": "Talk to DTempestV0 (Arcee AI)", "example": "chat Hello"},
-            "imagine <prompt>": {"desc": "Generate an image with AI", "example": "imagine a cyberpunk city"},
+            "imagine <prompt>": {"desc": "Generate images with style and size tags", "example": "imagine [wide] [anime] a cyberpunk city"},
             "imagine_models": {"desc": "View available AI image models", "example": "imagine_models"},
             "caption <image>": {"desc": "Have the AI describe an uploaded image", "example": "caption [attach image]"},
-            "meme [topic]": {"desc": "Generate a random crypto meme with AI", "example": "meme Bitcoin"},
+            **{name: {"desc": desc, "example": example} for name, (desc, example) in {**TOOLS, **GAMES}.items()},
         }
     },
     "tokens": {

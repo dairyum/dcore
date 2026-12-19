@@ -61,6 +61,6 @@ async def synchronize_commands(bot):
         for guild in bot.guilds:
             registered = await bot.tree.fetch_commands(guild=guild)
             for command in registered:
-                if is_retired_command(command.name):
+                if is_retired_command(command.name) or command.name in {"code", "search"}:
                     await command.delete()
         bot._community_commands_synced = True

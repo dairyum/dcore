@@ -9,6 +9,8 @@ import os
 import logging
 import asyncio
 import random
+import re
+from PIL import Image, ImageOps
 from urllib.parse import urlencode, quote
 from cogs.mine import create_onchain_tx
 
@@ -21,6 +23,39 @@ except Exception:
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s | %(message)s')
 logger = logging.getLogger('imagine')
+
+SIZES = {"square": (1024, 1024), "portrait": (768, 1024), "landscape": (1024, 768),
+         "wide": (1344, 768), "tall": (768, 1344), "small": (512, 512)}
+STYLES = {"anime": "anime illustration", "photo": "photorealistic photography",
+          "pixel": "pixel art", "cinematic": "cinematic lighting", "watercolor": "watercolor painting"}
+
+
+def parse_art(prompt):
+    size = SIZES["square"]
+    styles = []
+
+    def replace(match):
+        nonlocal size
+        tag = match[1].lower()
+        if tag in SIZES:
+            size = SIZES[tag]
+        elif tag in STYLES:
+            styles.append(STYLES[tag])
+        else:
+            return match[0]
+        return ""
+
+    subject = re.sub(r"\[(\w+)\]", replace, prompt).strip()
+    return ", ".join([subject] + styles) if subject else "", size
+
+
+def fit_size(data, size):
+    with Image.open(io.BytesIO(data)) as image:
+        if image.size == size:
+            return data
+        out = io.BytesIO()
+        ImageOps.fit(image, size).save(out, "PNG")
+        return out.getvalue()
 
 POLLINATIONS_API_KEY = os.getenv("POLLINATIONS_API_KEY", "")
 POLLINATIONS_API_URL = "https://gen.pollinations.ai/image/"
@@ -148,13 +183,13 @@ class Imagine(commands.Cog):
             ),
         )
 
-    async def generate_image(self, prompt, model_key="flux", seed=None):
+    async def generate_image(self, prompt, model_key="flux", seed=None, size=(1024, 1024)):
         model = self.get_model_info(model_key)
         model_name = model["api_model"]
         has_key = self._has_valid_key()
         is_free = model.get("free", False)
         actual_seed = seed if seed else random.randint(1000, 999999)
-        encoded_prompt = quote(prompt)
+        encoded_prompt = quote("Use English for any new lettering. " + prompt, safe="")
 
         last_error = None
         # Pollinations now requires auth (Authorization header or ?key=) on most
@@ -165,20 +200,23 @@ class Imagine(commands.Cog):
         async def try_model(target_model_name, full_params):
             nonlocal last_error
             if full_params:
-                params = {"model": target_model_name, "width": 1024, "height": 1024, "nologo": "true", "seed": actual_seed}
-                if has_key:
-                    params["key"] = POLLINATIONS_API_KEY
+                params = {"model": target_model_name, "width": size[0], "height": size[1], "nologo": "true", "seed": actual_seed}
                 url = f"{POLLINATIONS_API_URL}{encoded_prompt}?{urlencode(params)}"
             else:
-                key_suffix = f"&key={POLLINATIONS_API_KEY}" if has_key else ""
-                url = f"{POLLINATIONS_API_URL}{encoded_prompt}?model={target_model_name}{key_suffix}"
+                url = f"{POLLINATIONS_API_URL}{encoded_prompt}?model={target_model_name}"
             data, err = await self._fetch_image(url, headers=headers)
             if err:
                 last_error = err
+            if data:
+                try:
+                    return await asyncio.to_thread(fit_size, data, size)
+                except Exception:
+                    last_error = "Invalid image"
+                    return None
             return data
 
         # Strategy 1: requested model, authenticated, full quality params
-        logger.info(f"[Attempt] Generating with {model_name}: '{prompt[:50]}...' seed={actual_seed} key={'yes' if has_key else 'no'}")
+        logger.info("Generating with %s, seed=%s", model_name, actual_seed)
         image_data = await try_model(model_name, full_params=True)
         if image_data is not None:
             return image_data, model
@@ -186,14 +224,14 @@ class Imagine(commands.Cog):
         # Strategy 2: requested model again, simpler params (in case width/height/
         # nologo/seed are what's rejected, e.g. cached-prompt free tier quirks)
         if is_free:
-            logger.info(f"[Retry-Simple] Generating with {model_name}: '{prompt[:50]}...'")
+            logger.info("Retrying with %s", model_name)
             image_data = await try_model(model_name, full_params=False)
             if image_data is not None:
                 return image_data, model
 
         # Strategy 3: if a non-flux model failed, fall back to flux (still authenticated)
         if model_key != "flux":
-            logger.info(f"[Fallback] Trying flux for: '{prompt[:50]}...'")
+            logger.info("Trying flux fallback")
             image_data = await try_model("flux", full_params=True)
             if image_data is not None:
                 return image_data, self.get_model_info("flux")
@@ -291,17 +329,16 @@ class Imagine(commands.Cog):
                 prompt = prompt.replace(tag, "").replace(tag.upper(), "").strip()
                 break
 
-        # Strip size tags (not supported on free tier)
-        for tag in ["[square]", "[portrait]", "[landscape]", "[wide]", "[tall]", "[small]"]:
-            if tag.lower() in prompt.lower():
-                prompt = prompt.replace(tag, "").replace(tag.upper(), "").strip()
-
         negative_prompt = ""
         if "###" in prompt:
             parts = prompt.split("###")
             prompt = parts[0].strip()
             negative_prompt = parts[1].strip() if len(parts) > 1 else ""
 
+        prompt, size = parse_art(prompt)
+        if not prompt:
+            ctx.command.reset_cooldown(ctx)
+            return await ctx.send("Example: `imagine [wide] [anime] sunset`")
         model = self.get_model_info(model_key)
         is_paid = not model.get("free", False)
 
@@ -342,7 +379,7 @@ class Imagine(commands.Cog):
 
         async def _generate_one():
             nonlocal completed
-            data, result = await self.generate_image(prompt, model_key)
+            data, result = await self.generate_image(prompt, model_key, size=size)
             async with progress_lock:
                 completed += 1
                 try:
@@ -431,7 +468,8 @@ class Imagine(commands.Cog):
 
         embed.add_field(
             name="Usage",
-            value="```\n/imagine [flux] a dragon\n/imagine [zimage] anime girl\n/imagine [kontext] cyberpunk city\n/imagine [nanobanana] creative art ###blurry\n```",
+            value="Sizes: " + ", ".join(SIZES) + "\nStyles: " + ", ".join(STYLES) +
+                  "\n```\n/imagine [flux] [wide] [anime] a dragon\n/imagine [portrait] [photo] a city\n```",
             inline=False,
         )
 

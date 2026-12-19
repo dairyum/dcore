@@ -3,15 +3,17 @@ import logging
 
 log = logging.getLogger(__name__)
 RETIRED_COMMAND_ROOTS = frozenset({
-    'github', 'registry', 'net', 'code', 'convert', 'format', 'sys',
-    'site', 'monitor', 'weather', 'search', 'license',
+    'github', 'registry', 'net', 'convert', 'format', 'sys',
+    'site', 'monitor', 'weather', 'license',
     'healthcheck', 'stats_pro', 'reload', 'sync',
 })
 
 
 def is_retired_command(name):
     words = str(name or '').strip().lower().split()
-    return bool(words and words[0].lstrip('/.!') in RETIRED_COMMAND_ROOTS)
+    root = words[0].lstrip('/.!') if words else ""
+    # Studio reuses these bare names as text commands, not legacy subcommands.
+    return root in RETIRED_COMMAND_ROOTS or (root in {"code", "search"} and len(words) > 1)
 
 
 def _retired_module(name):
@@ -32,6 +34,7 @@ async def unload_retired_commands(bot):
             log.info('Removed retired cog %s', name)
     for name in RETIRED_COMMAND_ROOTS:
         bot.remove_command(name)
+    for name in RETIRED_COMMAND_ROOTS | {"code", "search"}:
         bot.tree.remove_command(name)
         for guild in bot.guilds:
             bot.tree.remove_command(name, guild=guild)

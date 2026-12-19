@@ -40,9 +40,14 @@ class Meme(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @commands.command(name="meme", description="Generate a random crypto meme with AI")
+    @commands.command(name="meme", description="Make a meme from a reply, message count or topic")
     @owner_cooldown(1, IMAGINE_COOLDOWN_SECONDS, commands.BucketType.user)
     async def meme(self, ctx: commands.Context, *, topic: str = None):
+        if ctx.message.reference or (topic and topic.isdecimal()):
+            studio = self.bot.get_cog("Studio")
+            if not studio:
+                return await ctx.send("Studio is unavailable.")
+            return await studio.run_tool(ctx, "meme", topic or "")
         imagine_cog = self.bot.get_cog("Imagine")
         if not imagine_cog:
             ctx.command.reset_cooldown(ctx)
