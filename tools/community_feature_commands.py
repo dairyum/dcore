@@ -1,6 +1,26 @@
 """Command catalog entries shared by Discord help and the dashboard."""
 
 COMMUNITY_FEATURE_COMMANDS = {
+    "access [@member]": {
+        "text_only": True,
+        "desc": "Review effective grants, roles and direct bot admin access privately (Manage Server, text command).",
+        "example": "access @Member",
+    },
+    "quiet set <start> <end> [offset] [category]": {
+        "text_only": True,
+        "desc": "Bundle price and NFT alerts after your quiet hours. Use quiet to view settings and quiet off to disable (text command).",
+        "example": "quiet set 22:00 08:00 UTC-05:00 all",
+    },
+    "checkin <session_id>": {
+        "text_only": True,
+        "desc": "Mark attendance for a confirmed session. Organizers can open, close and report attendance (text command).",
+        "example": "checkin open SESSION_ID 15",
+    },
+    "incident open <title>": {
+        "text_only": True,
+        "desc": "Open a private staff room for an incident. Record notes, review a draft and publish an approved update (text command).",
+        "example": "incident open Delayed deposits",
+    },
     "feedback submit <type> <title> <details>": {
         "desc": "Send a private suggestion or bug report to this server's team.",
         "example": "feedback submit type:suggestion title:Event calendar details:Add a weekly view",

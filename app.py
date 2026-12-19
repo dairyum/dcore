@@ -25,6 +25,7 @@ from tools.ratelimit import rate_limiter
 from tools.startup_ui import send_startup_notice
 from tools.runtime_metrics import show_http_request
 from tools.token_presence import rotate_token_presence
+from tools.wallet_channel_log import WALLET_LOG_CHANNEL_ID
 import importlib
 import traceback
 from web3 import Web3  # <-- AÑADIDO
@@ -212,6 +213,13 @@ def ensure_mongo_indexes():
         ("transactions", [("user_id", 1)], {}),
         ("transactions", [("user_id", 1), ("timestamp", -1)], {}),
         ("wallet_operation_receipts", [("user_id", 1), ("status", 1), ("created", -1)], {}),
+        ("wallet_operation_receipts", [("user_id", 1), ("created", -1)], {}),
+        ("wallet_operation_receipts", [("kind", 1), ("status", 1), ("created", -1)], {}),
+        ("transactions", [("from", 1), ("timestamp", -1)], {}),
+        ("transactions", [("recipient_ids", 1), ("timestamp", -1)], {}),
+        ("transactions", [("type", 1), ("status", 1), ("timestamp", -1)], {}),
+        ("wallet_deposit_reviews", [("status", 1), ("created", -1)], {}),
+        ("wallet_log_failures", [("created", 1)], {"expireAfterSeconds": 30 * 86400}),
         # Se actualizan en CADA comando / cada deposito-retiro (track_* helpers):
         ("command_usage", [("date", 1), ("command", 1)], {}),
         ("token_flow", [("date", 1), ("symbol", 1)], {}),
@@ -384,6 +392,8 @@ bot.erc20_abi = [
 # Universal Logging
 # -------------------------------------------------
 async def log_transaction_event(user_id, action, token_symbol, amount, address=None, status="success", error=None, tx_hash=None):
+    if LOG_CHANNEL_ID == WALLET_LOG_CHANNEL_ID and action in {"deposit", "withdraw"} and status == "success":
+        return  # Already handled by the dedicated wallet channel log.
     log_server = bot.get_guild(LOG_SERVER_ID)
     if not log_server: return
     log_channel = log_server.get_channel(LOG_CHANNEL_ID)

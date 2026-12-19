@@ -8,6 +8,7 @@ from uuid import uuid4
 import discord
 from pymongo.errors import PyMongoError
 from tools.alert_digest import enqueue_digest
+from tools.quiet_hours import quiet_delivery
 from tools.runtime_metrics import runtime_metrics
 
 log = logging.getLogger(__name__)
@@ -99,12 +100,13 @@ class PriceAlerts:
             if not claimed.modified_count:
                 continue
             try:
-                if row.get('delivery') == 'daily':
+                due = None if row.get("delivery") == "daily" else await quiet_delivery(self.bot.db, row["owner"], "price")
+                if row.get('delivery') == 'daily' or due:
                     source = f"price:{row['_id']}:{row['generation']}"
                     await enqueue_digest(self.bot.db, row['owner'], source, f"{source}:{row['triggered_at']}",
                         f"**{row['token']['symbol']}** crossed {row['direction']} ${row['target']:.10g} USD "
                         f"(observed ${row['triggered_price']:.10g}, <t:{int(row['triggered_at'])}:t>).",
-                        subscription_id=row['_id'], generation=row['generation'])
+                        subscription_id=row['_id'], generation=row['generation'], due=due)
                     await asyncio.to_thread(self.collection.update_one, {**guard, 'delivery_after': now + 120},
                         {'$set': {'pending': False, 'last_sent': now, 'delivery_issue': None}})
                     continue

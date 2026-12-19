@@ -8,7 +8,7 @@ import discord
 from discord.ext import commands, tasks
 from pymongo import ReturnDocument
 
-from tools.community_events import change, future_time, poll_action, poll_options, session_action, shorten, tally, utcnow
+from tools.community_events import change, checkin_action, future_time, poll_action, poll_options, session_action, shorten, tally, utcnow
 
 
 log = logging.getLogger(__name__)
@@ -32,6 +32,11 @@ def session_card(row):
     card.add_field(name="Confirmed places", value=f"{len(row['attendees'])}/{row['capacity']}")
     card.add_field(name="Waitlist", value=str(len(row["waiting"])))
     card.add_field(name="Status", value=status)
+    if window := row.get("checkin"):
+        when = (f"closes {discord_time(window['closes'], 't')}" if row["state"] == "open"
+                and utcnow().isoformat() < window["closes"] else "closed")
+        card.add_field(name="Attendance", value=f"{len(window['present'])}/{len(window['registered'])} checked in "
+                       f"· {when}", inline=False)
     card.set_footer(text=f"Session · {row['_id']}")
     return card
 
@@ -64,12 +69,13 @@ def poll_card(row):
 
 
 class EventButton(discord.ui.DynamicItem[discord.ui.Button],
-                  template=r"dcore-event:(?P<kind>session|poll):(?P<reference>[a-f0-9]{32}):(?P<action>join|leave|status|vote[0-9])"):
+                  template=r"dcore-event:(?P<kind>session|poll):(?P<reference>[a-f0-9]{32}):(?P<action>join|leave|status|checkin|vote[0-9])"):
     def __init__(self, kind, reference, action):
         self.kind, self.reference, self.action = kind, reference, action
         actions = {"join": ("Join / Join waitlist", discord.ButtonStyle.success),
                    "leave": ("Leave", discord.ButtonStyle.secondary),
-                   "status": ("My place", discord.ButtonStyle.secondary)}
+                   "status": ("My place", discord.ButtonStyle.secondary),
+                   "checkin": ("Check in", discord.ButtonStyle.primary)}
         label, style = (f"Vote {int(action[-1]) + 1}", discord.ButtonStyle.primary) if action.startswith("vote") else actions[action]
         super().__init__(discord.ui.Button(label=label, style=style, custom_id=f"dcore-event:{kind}:{reference}:{action}"))
 
@@ -117,6 +123,8 @@ def public_view(kind, row):
         actions = ("leave", "status") if row.get("registration_closed") else ("join", "leave", "status")
         for action in actions:
             view.add_item(EventButton(kind, row["_id"], action))
+        if row.get("checkin", {}).get("closes", "") > utcnow().isoformat():
+            view.add_item(EventButton(kind, row["_id"], "checkin"))
     return view
 
 
@@ -386,9 +394,18 @@ class CommunityEvents(commands.Cog):
             if not action.startswith("vote"):
                 return
             option, action = int(action[-1]), "vote"
+        elif action == "checkin":
+            result = await self.checkin(row, "mark", interaction.user.id)
+            await interaction.followup.send(result.message, ephemeral=True, allowed_mentions=NO_MENTIONS)
+            return
         elif action not in {"join", "leave", "status"}:
             return
         await self.handle(interaction.followup.send, interaction.user, kind, row, action, option=option)
+
+    async def checkin(self, row, action, user_id, minutes=15):
+        return await asyncio.to_thread(change, self.events["session"],
+                                       {"_id": row["_id"], "guild_id": row["guild_id"]},
+                                       lambda latest: checkin_action(latest, action, str(user_id), utcnow(), minutes))
 
     async def handle(self, reply, member, kind, row, action, *, option=None):
         if action in {"end", "close", "cancel"} and not self.editor(member, row):

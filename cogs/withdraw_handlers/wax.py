@@ -4,6 +4,7 @@ import hashlib
 import httpx
 from decimal import Decimal
 from tools.wax_withdrawals import WaxJournal
+from tools.wallet_channel_log import send_wallet_log
 import logging
 import os
 import pyntelope
@@ -51,6 +52,8 @@ class WaxWithdraw(BaseWithdraw):
             return signed_transaction
 
     async def notify(self, row):
+        await send_wallet_log(self.bot, "withdraw", row["user_id"], row["token"], row["amount"],
+                              network=self.blockchain, tx_id=row["_id"], reference=row["reference"])
         await self.log_withdraw(row["user_id"], row["token"], float(row["amount"]),
                                 0.0, row["address"], row["_id"], persist=False)
 

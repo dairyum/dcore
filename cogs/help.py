@@ -34,6 +34,8 @@ COMMAND_SECTIONS = {
             "register <wax_account>": {"desc": "Link an existing external WAX account to your Discord profile", "example": "register myaccount.wam"},
             "balance": {"desc": "Search balances, show only NOVO, filter by network, sort by amount or value, hide zero balances and mask amounts for screenshots", "example": "balance"},
             "balance_history [page] [token] [kind] [since] [until]": {"desc": "Filter your movements by token, type and UTC dates (YYYY-MM-DD). View details or choose Download CSV to export the filtered history privately", "example": "balance_history token:WAX kind:deposit since:2026-11-01 until:2026-11-05"},
+            "wallet_history [filters]": {"desc": "Private history of deposits, withdrawals, tips and NFT purchases. Filter with since=, until=, token=, network=, status= or kind= (text command)", "example": "wallet_history token=NOVO network=wax status=credited"},
+            "wallet_health": {"desc": "Bot administrators can privately review unresolved withdrawals, deposit reviews and Discord log failures (text command)", "example": "wallet_health"},
             "portfolio": {"desc": "Visual asset distribution: smaller holdings are grouped as Others; assets without quotes are listed separately", "example": "portfolio"},
             "deposit": {"desc": "Get your deposit address and memo when required. Confirmed deposits have a status receipt", "example": "deposit"},
             "withdraw": {"desc": "Withdraw tokens to an external wallet and track the operation from its receipt", "example": "withdraw"},

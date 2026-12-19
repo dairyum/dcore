@@ -41,11 +41,14 @@ def poll_options(value):
     return options
 
 
-def next_transition(row):
+def next_transition(row, stamp=None):
     values = [row["ends"]]
     if not row.get("registration_closed"):
         values.append(row["starts"])
         values.extend(invite["expires"] for invite in row["invites"].values())
+    closes = (row.get("checkin") or {}).get("closes")
+    if stamp and closes and stamp < closes:
+        values.append(closes)
     return min(values)
 
 
@@ -120,8 +123,32 @@ def session_action(row, action, user, now, invitation_id=None):
     promote()
     values = {"attendees": attendees, "waiting": waiting, "invites": invites,
               "registration_closed": registration_closed}
-    values["next_transition"] = next_transition({**row, **values})
+    values["next_transition"] = next_transition({**row, **values}, stamp)
     return {key: value for key, value in values.items() if row.get(key) != value}, message
+
+
+def checkin_action(row, action, user, now, minutes=15):
+    stamp = now.isoformat()
+    window = row.get("checkin")
+    if action == "open":
+        if row["state"] != "open" or not row["starts"] <= stamp < row["ends"]:
+            return {}, "Open check-in while the session is in progress."
+        if window:
+            return {}, "This session already has a check-in window."
+        closes = min((now + timedelta(minutes=minutes)).isoformat(), row["ends"])
+        window = {"closes": closes, "registered": list(row["attendees"]), "present": []}
+        updates, _ = session_action(row, "tick", "", now)
+        next_time = next_transition({**row, **updates, "checkin": window}, stamp)
+        return {**updates, "checkin": window, "next_transition": next_time}, "Check-in opened."
+    if not window or row["state"] != "open" or stamp >= window["closes"]:
+        return {}, "There is no active check-in window."
+    if action == "close":
+        return {"checkin.closes": stamp, "next_transition": row["ends"]}, "Check-in closed."
+    if user not in window["registered"] or user not in row["attendees"]:
+        return {}, "Only attendees with a confirmed place can check in."
+    if user in window["present"]:
+        return {}, "Your attendance is already recorded."
+    return {"checkin.present": [*window["present"], user]}, "Attendance recorded."
 
 
 def poll_action(row, action, user, now, option=None):

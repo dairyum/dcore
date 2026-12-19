@@ -9,9 +9,11 @@ from uuid import uuid4
 
 import discord
 
+from tools.alert_digest import enqueue_digest
 from tools.nft_actions import NFTActionError
 from tools.nft_deposits import inventory_query
 from tools.novopangea import COLLECTION
+from tools.quiet_hours import quiet_delivery
 
 ART = Path(__file__).resolve().parents[1] / "assets" / "nft-market"
 
@@ -148,8 +150,18 @@ async def wish_alerts(bot):
             continue
         text = "\n".join(f"{r['asset_id']} · {str(r.get('name') or 'NFT')[:60]} · {r['list_price']} {r['list_token']}" for r in found)
         try:
-            user = bot.get_user(int(sub["uid"])) or await bot.fetch_user(int(sub["uid"]))
-            await user.send("Wishlist matches · /nft market\n" + text, allowed_mentions=discord.AllowedMentions.none())
+            due = await quiet_delivery(bot.db, sub["uid"], "nft")
+            if due:
+                source = f"wish:{sub['_id']}"
+                for listing in found:
+                    await enqueue_digest(bot.db, sub["uid"], source,
+                        f"{source}:{sub['generation']}:{listing['listing_id']}:{listing['listed_at']}",
+                        f"Wishlist · {str(listing.get('name') or 'NFT')[:60]} · {listing['list_price']} "
+                        f"{listing['list_token']} · `{listing['asset_id']}`",
+                        subscription_id=sub["_id"], generation=sub["generation"], due=due)
+            else:
+                user = bot.get_user(int(sub["uid"])) or await bot.fetch_user(int(sub["uid"]))
+                await user.send("Wishlist matches · /nft market\n" + text, allowed_mentions=discord.AllowedMentions.none())
         except (discord.Forbidden, discord.NotFound):
             pass
         except discord.HTTPException:

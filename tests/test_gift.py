@@ -76,7 +76,7 @@ class GiftTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('tipped', self.ctx.send.call_args.args[0])
         self.system.send_dm_notification.assert_awaited_once()
         card.assert_not_awaited()
-        self.assertIsNone(tx.call_args.kwargs['extra'])
+        self.assertEqual(tx.call_args.kwargs['extra'], {"recipient_ids": ["2"], "amount_per_recipient": 10.0})
         self.wallets.bulk_write.assert_called_once()
 
     async def test_gift_dm_on_sends_the_receipt(self):

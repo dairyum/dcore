@@ -637,7 +637,8 @@ class TipSystem(commands.Cog):
             description=f"Gift: {message or 'A little gift to make your day!'}" if gift_user is not None else f"Tip {amount} {token} to {total_recipients} recipient(s)",
             guild_id=ctx.guild.id if ctx.guild else None,
             channel_id=ctx.channel.id,
-            extra={'gift': True, 'message': message} if gift_user is not None else None
+            extra={"recipient_ids": [str(m.id) for m in recipients], "amount_per_recipient": per_recipient_amount,
+                   **({"gift": True, "message": message} if gift_user is not None else {})},
         )
 
         amount_str = format_tip(amount, token, usd_value)
@@ -821,7 +822,8 @@ class TipSystem(commands.Cog):
             precision=TOKEN_PRECISIONS.get(token, 8),
             description=f"Anonymous tip {amount} {token} to {total_recipients} recipient(s)",
             guild_id=ctx.guild.id if ctx.guild else None,
-            channel_id=ctx.channel.id
+            channel_id=ctx.channel.id,
+            extra={"recipient_ids": [str(m.id) for m in recipients], "amount_per_recipient": per_recipient_amount},
         )
 
         usd_value = None

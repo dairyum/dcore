@@ -4,16 +4,19 @@ from datetime import datetime, timedelta, timezone
 
 import discord
 from pymongo.errors import DuplicateKeyError
+from tools.quiet_hours import quiet_until
 
 
-async def enqueue_digest(db, owner, source, event_id, message, *, subscription_id, generation):
+async def enqueue_digest(db, owner, source, event_id, message, *, subscription_id, generation, due=None):
     now = datetime.now(timezone.utc)
     tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    scheduled = due or tomorrow
     event = {
-        "owner": str(owner), "source": source, "message": message[:220], "due": tomorrow,
+        "owner": str(owner), "source": source, "message": message[:220], "due": scheduled,
+        "quiet": due is not None,
         "subscription_id": subscription_id, "generation": generation,
-        "check_at": tomorrow, "sent": False,
-        "expires": tomorrow + timedelta(days=7),
+        "check_at": scheduled, "sent": False,
+        "expires": scheduled + timedelta(days=7),
     }
     try:
         await asyncio.to_thread(db["alert_digest_events"].update_one, {"_id": event_id}, {"$setOnInsert": event}, upsert=True)
@@ -26,6 +29,8 @@ def current_events(db, owner, rows):
     for kind, collection, filters in (
         ("price", "price_alerts", {"owner": owner, "active": True}),
         ("nft", "nft_follows", {"user": owner}),
+        ("wish", "nft_wishes", {"uid": owner}),
+        ("album", "novo_album_follows", {"user_id": owner}),
     ):
         ids = {row["subscription_id"] for row in rows if row["source"].startswith(kind + ":")}
         if ids:
@@ -59,9 +64,18 @@ async def deliver_digests(bot):
         invalid_ids = {row["_id"] for row in rows} - {row["_id"] for row in current}
         if invalid_ids:
             await asyncio.to_thread(events.delete_many, {"_id": {"$in": list(invalid_ids)}})
-        rows = current
+        preference = await asyncio.to_thread(bot.db["quiet_hours"].find_one, {"_id": owner})
+        rows = []
+        for row in current:
+            source = row["source"].split(":", 1)[0]
+            deferred = quiet_until(preference, "price" if source == "price" else "nft", now)
+            if deferred:
+                await asyncio.to_thread(events.update_one, {"_id": row["_id"], "sent": False},
+                                        {"$set": {"check_at": deferred}})
+            else:
+                rows.append(row)
         if rows:
-            embed = discord.Embed(title="DCORE · Daily alerts",
+            embed = discord.Embed(title="DCORE · Alert summary",
                                   description="\n".join(f"• {row['message']}" for row in rows), colour=0x263C50)
             batch = [row["_id"] for row in rows]
             try:

@@ -31,6 +31,7 @@ from tools.nft_deposits import NFTDeposits, VAULT, inventory_query
 from tools.novopangea import NovoPangea, LaunchReminderButton
 from tools.holder_roles import HolderRoles, validate_role
 from tools.alert_digest import enqueue_digest
+from tools.quiet_hours import quiet_delivery
 from tools.nft_actions import (
     GiftRecipient, NFTActionError, RaffleJoin, StoreBuy, StorePanel, asset_ids,
     confirm as confirm_nft_action, transaction as nft_transaction,
@@ -2366,14 +2367,15 @@ class NFTWallet(commands.Cog):
                 continue
             text = "\n".join(f"• {str(row.get('name') or 'NFT')[:55]} · {row['list_price']} {row['list_token']} · `{row['asset_id']}`" for row in rows)
             try:
-                if sub.get("delivery") == "daily":
+                due = None if sub.get("delivery") == "daily" else await quiet_delivery(self.bot.db, sub["user"], "nft")
+                if sub.get("delivery") == "daily" or due:
                     source = f"nft:{sub['_id']}"
                     for row in rows:
                         await enqueue_digest(self.bot.db, sub["user"], source,
                             f"{source}:{sub.get('generation', '')}:{row['listing_id']}:{row['listed_at']}",
                             f"`{sub['collection']}` · {str(row.get('name') or 'NFT')[:55]} · "
                             f"{row['list_price']} {row['list_token']} · `{row['asset_id']}`",
-                            subscription_id=sub["_id"], generation=sub.get("generation"))
+                            subscription_id=sub["_id"], generation=sub.get("generation"), due=due)
                 else:
                     user = self.bot.get_user(int(sub["user"])) or await self.bot.fetch_user(int(sub["user"]))
                     await user.send(f"New or updated listings in `{sub['collection']}`\n{text}",

@@ -1206,7 +1206,9 @@ def api_commands():
     community = COMMAND_SECTIONS["community"]
     catalog = {**COMMAND_SECTIONS, "community": {**community, "commands": {
         **community["commands"],
-        **{name.split(" [", 1)[0].split(" <", 1)[0]: {"desc": entry["desc"], "example": "/" + entry["example"]}
+        **{name.split(" [", 1)[0].split(" <", 1)[0]: {
+            "desc": entry["desc"], "example": ("." if entry.get("text_only") else "/") + entry["example"],
+        }
            for name, entry in COMMUNITY_FEATURE_COMMANDS.items()},
     }}}
     command_usage_col = db['command_usage']

@@ -85,6 +85,14 @@ class WaxDeposit(BaseDeposit):
                             if len(owners) != 1:
                                 if owners:
                                     log.error("Ambiguous WAX deposit memo, review transaction %s", tx_id)
+                                    try:
+                                        await asyncio.to_thread(self.bot.db["wallet_deposit_reviews"].update_one,
+                                            {"_id": f"wax:{tx_id}"}, {"$setOnInsert": {
+                                                "tx_id": tx_id, "network": "wax", "status": "review",
+                                                "error": "Ambiguous deposit memo", "created": datetime.now(timezone.utc),
+                                            }}, upsert=True)
+                                    except Exception:
+                                        log.warning("Could not record WAX deposit review for %s", tx_id)
                                 continue
                             uid = owners[0]["user_id"]
                             reference = await self.credit_transfer(
@@ -93,6 +101,12 @@ class WaxDeposit(BaseDeposit):
                             self.processed_txs.add(tx_id)
                             if not reference:
                                 continue
+                            try:
+                                await asyncio.to_thread(self.bot.db["wallet_deposit_reviews"].update_one,
+                                    {"_id": f"wax:{tx_id}", "status": "review"},
+                                    {"$set": {"status": "resolved", "reference": reference}})
+                            except Exception:
+                                log.warning("Could not close WAX deposit review for %s", tx_id)
 
                             extra = f"Network: **WAX**\nTX: [View on Waxblock](https://waxblock.io/transaction/{tx_id})"
                             await self.notify_user(uid, symbol, amount, token_info, extra, tx_id=tx_id, reference=reference)

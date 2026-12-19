@@ -17,7 +17,7 @@ class SlashBudgetTests(unittest.TestCase):
                     if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
                         continue
                     kind = decorator.func.attr
-                    if kind not in ("hybrid_command", "hybrid_group", "command"):
+                    if kind not in ("hybrid_command", "hybrid_group", "command", "group"):
                         continue
                     name = next((kw.value.value for kw in decorator.keywords
                                  if kw.arg == "name" and isinstance(kw.value, ast.Constant)), node.name)
@@ -25,7 +25,7 @@ class SlashBudgetTests(unittest.TestCase):
                                       and kw.value.value is False for kw in decorator.keywords)
                     if kind in ("hybrid_command", "hybrid_group") and enabled:
                         roots.add(name)
-                    elif kind == "command":
+                    elif kind in ("command", "group"):
                         text_commands.add(name)
         # Discord's global CHAT_INPUT limit. These three groups use the final
         # slots so earlier top-level commands keep their existing names.
@@ -37,6 +37,9 @@ class SlashBudgetTests(unittest.TestCase):
                      "servers", "earns", "ratelimit_status", "compare", "sales"}
         self.assertTrue(converted <= text_commands)
         self.assertFalse(converted & roots)
+        new_text = {"access", "quiet", "checkin", "incident", "wallet_history", "wallet_health"}
+        self.assertTrue(new_text <= text_commands)
+        self.assertFalse(new_text & roots)
         print(f"Slash roots: {len(roots)} / 100; {len(converted)} secondary commands are text-only")
 
 

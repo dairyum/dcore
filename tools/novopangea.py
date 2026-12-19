@@ -9,8 +9,10 @@ from urllib.parse import urlsplit
 import aiohttp
 import discord
 
+from tools.alert_digest import enqueue_digest
 from tools.nft_actions import NFTActionError, transaction
 from tools.provider_access import ProviderUnavailable
+from tools.quiet_hours import quiet_delivery
 from tools.wax_reads import AtomicMirrors
 
 COLLECTION = "novopangeaio"
@@ -358,7 +360,7 @@ class NovoPangea:
                         if sale_id not in sub.get("seen", []) and any(template_id(asset) in wanted for asset in sale.get("assets", [])):
                             price = sale.get("price") or {}
                             quantity = int(price["amount"]) / 10 ** int(price["token_precision"])
-                            matched.append(f"Sale {sale_id} · {quantity:g} {price['token_symbol']}")
+                            matched.append((sale_id, f"Sale {sale_id} · {quantity:g} {price['token_symbol']}"))
                     if stop or len(sales) < 100:
                         break
                 else:
@@ -366,11 +368,19 @@ class NovoPangea:
                 if matched:
                     if not await asyncio.to_thread(col.find_one, selector, {"_id": 1}):
                         continue
-                    user = self.bot.get_user(int(sub["user_id"])) or await self.bot.fetch_user(int(sub["user_id"]))
-                    text = "\n".join(matched[:12])
-                    await user.send(f"Missing pieces from **{album['name']}** are listed on AtomicMarket:\n{text}\n"
-                                    f"{COLLECTION_URL}\nUse /nft album unfollow to stop alerts.",
-                                    allowed_mentions=discord.AllowedMentions.none())
+                    due = await quiet_delivery(self.db, sub["user_id"], "nft")
+                    if due:
+                        source = f"album:{sub['_id']}"
+                        for sale_id, text in matched[:12]:
+                            await enqueue_digest(self.db, sub["user_id"], source,
+                                f"{source}:{sub.get('generation')}:{sale_id}", f"Album · {album['name'][:55]} · {text}",
+                                subscription_id=sub["_id"], generation=sub.get("generation"), due=due)
+                    else:
+                        user = self.bot.get_user(int(sub["user_id"])) or await self.bot.fetch_user(int(sub["user_id"]))
+                        text = "\n".join(text for _, text in matched[:12])
+                        await user.send(f"Missing pieces from **{album['name']}** are listed on AtomicMarket:\n{text}\n"
+                                        f"{COLLECTION_URL}\nUse /nft album unfollow to stop alerts.",
+                                        allowed_mentions=discord.AllowedMentions.none())
                 await asyncio.to_thread(col.update_one, selector,
                     {"$set": {"since": max(sub["since"], latest - 120000), "seen": observed}})
             except (NFTActionError, discord.HTTPException, KeyError, ValueError):

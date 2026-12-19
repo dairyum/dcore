@@ -1,4 +1,5 @@
 from tools.operation_receipts import ReceiptButton, receipt_view, record_operation
+from tools.wallet_channel_log import send_wallet_log
 # cogs/withdraw.py - Router principal de retiros
 import discord
 from discord.ext import commands
@@ -672,6 +673,10 @@ class Withdraw(commands.Cog):
             log.exception("Could not update withdrawal receipt %s", reference)
 
         if success:
+            # WAX logs in its journal callback, including withdrawals recovered later.
+            if blockchain != "wax":
+                await send_wallet_log(self.bot, "withdraw", user_id, token_symbol, amount,
+                                      network=blockchain, tx_id=tx_id, reference=reference)
             success_embed = discord.Embed(
                 title="✅ Withdrawal Successful",
                 description="Your withdrawal has been processed successfully!",
